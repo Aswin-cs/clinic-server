@@ -7,12 +7,13 @@ const { Server } = require('socket.io');
 
 const connectDB = require('./config/db');
 const authRoutes = require('./routes/authRoutes');
+const patientRoutes = require('./routes/patientRoutes');
 const clinicRoutes = require('./routes/clinicRoutes');
 
 const app = express();
 const server = http.createServer(app);
 
-const clientOrigin = process.env.CLIENT_URL || 'http://localhost:5173';
+const clientOrigin = process.env.CLIENT_URL || 'http://localhost:3000';
 
 // Optional Socket.IO server for real-time queue updates
 const io = new Server(server, {
@@ -45,6 +46,7 @@ app.get('/api/health', (req, res) => {
 
 // API Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/patients', patientRoutes);
 app.use('/api/clinic', clinicRoutes);
 
 // 404 handler

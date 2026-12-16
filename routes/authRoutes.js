@@ -2,8 +2,13 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const Staff = require('../models/Staff');
 const { protect, authorize } = require('../middleware/authMiddleware');
+const { sendOtp, verifyOtp } = require('../controllers/authController');
 
 const router = express.Router();
+
+// Patient OTP endpoints (MongoDB-backed OtpSession)
+router.post('/send-otp', sendOtp);
+router.post('/verify-otp', verifyOtp);
 
 const COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 

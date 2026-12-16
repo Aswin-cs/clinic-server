@@ -1,64 +1,93 @@
 const mongoose = require('mongoose');
 
-const MAX_PROFILES_PER_ACCOUNT = 4;
+const INDIAN_PHONE_REGEX = /^[6-9]\d{9}$/;
+const MAX_FAMILY_MEMBERS = 4;
+const RELATIONS = ['Self', 'Spouse', 'Child', 'Parent', 'Sibling', 'Other'];
+const GENDERS = ['Male', 'Female', 'Other'];
+const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'Unknown', ''];
 
 const patientSchema = new mongoose.Schema(
   {
-    phoneAccount: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'PhoneAccount',
-      required: [true, 'PhoneAccount reference is required'],
+    phone: {
+      type: String,
+      required: [true, 'Mobile number is required'],
+      trim: true,
+      match: [INDIAN_PHONE_REGEX, 'Mobile number must be a valid 10-digit Indian number'],
       index: true,
     },
-    name: {
+    uhid: {
       type: String,
-      required: [true, 'Patient name is required'],
+      required: [true, 'UHID is required'],
+      unique: true,
       trim: true,
     },
-    age: {
-      type: Number,
-      min: [0, 'Age cannot be negative'],
-      max: [130, 'Age is out of range'],
-    },
-    gender: {
+    fullName: {
       type: String,
-      enum: ['MALE', 'FEMALE', 'OTHER'],
-      default: 'OTHER',
+      required: [true, 'Full name is required'],
+      trim: true,
     },
     relation: {
       type: String,
-      enum: ['SELF', 'SPOUSE', 'CHILD', 'PARENT', 'OTHER'],
-      default: 'SELF',
+      required: [true, 'Relation is required'],
+      enum: RELATIONS,
+      default: 'Self',
+    },
+    age: {
+      type: Number,
+      required: [true, 'Age is required'],
+      min: [0, 'Age cannot be negative'],
+      max: [130, 'Age must be 130 or below'],
+    },
+    gender: {
+      type: String,
+      required: [true, 'Gender is required'],
+      enum: GENDERS,
     },
     bloodGroup: {
       type: String,
-      trim: true,
+      enum: BLOOD_GROUPS,
       default: '',
     },
     allergies: {
-      type: String,
-      trim: true,
-      default: '',
+      type: [String],
+      default: [],
+    },
+    chronicConditions: {
+      type: [String],
+      default: [],
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
     },
   },
   { timestamps: true }
 );
 
-// Enforce a maximum of 4 family profiles per PhoneAccount on creation.
-patientSchema.pre('validate', async function (next) {
-  if (!this.isNew || !this.phoneAccount) return next();
+// Strictly block creating (or reactivating) more than 4 active family members under the same phone.
+patientSchema.pre('save', async function (next) {
+  if (!this.isActive || (!this.isNew && !this.isModified('isActive') && !this.isModified('phone'))) {
+    return next();
+  }
 
-  const existingCount = await this.constructor.countDocuments({
-    phoneAccount: this.phoneAccount,
+  const activeCount = await this.constructor.countDocuments({
+    phone: this.phone,
+    isActive: true,
+    _id: { $ne: this._id },
   });
 
-  if (existingCount >= MAX_PROFILES_PER_ACCOUNT) {
-    return next(
-      new Error(`Maximum of ${MAX_PROFILES_PER_ACCOUNT} family profiles allowed per phone account`)
+  if (activeCount >= MAX_FAMILY_MEMBERS) {
+    const err = new Error(
+      `Maximum of ${MAX_FAMILY_MEMBERS} active family members allowed under phone ${this.phone}`
     );
+    err.statusCode = 400;
+    return next(err);
   }
+
   next();
 });
 
 module.exports = mongoose.model('Patient', patientSchema);
-module.exports.MAX_PROFILES_PER_ACCOUNT = MAX_PROFILES_PER_ACCOUNT;
+module.exports.MAX_FAMILY_MEMBERS = MAX_FAMILY_MEMBERS;
+module.exports.RELATIONS = RELATIONS;
+module.exports.GENDERS = GENDERS;
