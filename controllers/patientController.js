@@ -1,9 +1,6 @@
-const crypto = require('crypto');
-const OtpSession = require('../models/OtpSession');
-const Patient = require('../models/Patient');
-
-const { INDIAN_PHONE_REGEX } = OtpSession;
-const { MAX_FAMILY_MEMBERS } = Patient;
+import crypto from 'crypto';
+import OtpSession, { INDIAN_PHONE_REGEX } from '../models/OtpSession.js';
+import Patient, { MAX_FAMILY_MEMBERS } from '../models/Patient.js';
 
 const generateUhid = () => {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -16,7 +13,7 @@ const generateUhid = () => {
  * Adds a new family member under an OTP-verified Indian mobile number,
  * strictly enforcing the max-4 active family members limit.
  */
-const createPatient = async (req, res, next) => {
+export const createPatient = async (req, res, next) => {
   try {
     const phone = String(req.body.phone || '').trim();
     const {
@@ -83,5 +80,3 @@ const createPatient = async (req, res, next) => {
     next(err);
   }
 };
-
-module.exports = { createPatient };

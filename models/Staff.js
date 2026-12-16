@@ -1,7 +1,7 @@
-const mongoose = require('mongoose');
-const bcrypt = require('bcryptjs');
+import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
 
-const STAFF_ROLES = ['ADMIN', 'DOCTOR', 'RECEPTIONIST'];
+export const STAFF_ROLES = ['ADMIN', 'DOCTOR', 'RECEPTIONIST'];
 
 const staffSchema = new mongoose.Schema(
   {
@@ -55,5 +55,5 @@ staffSchema.methods.matchPassword = function (enteredPassword) {
   return bcrypt.compare(enteredPassword, this.password);
 };
 
-module.exports = mongoose.model('Staff', staffSchema);
-module.exports.STAFF_ROLES = STAFF_ROLES;
+const Staff = mongoose.model('Staff', staffSchema);
+export default Staff;

@@ -1,8 +1,8 @@
-const express = require('express');
-const { createPatient } = require('../controllers/patientController');
+import express from 'express';
+import { createPatient } from '../controllers/patientController.js';
 
 const router = express.Router();
 
 router.post('/', createPatient);
 
-module.exports = router;
+export default router;

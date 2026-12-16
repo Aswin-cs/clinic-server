@@ -1,8 +1,8 @@
-const mongoose = require('mongoose');
+import mongoose from 'mongoose';
 
-const INDIAN_PHONE_REGEX = /^[6-9]\d{9}$/;
-const BOOKING_TYPES = ['Online', 'Walk-In'];
-const APPOINTMENT_STATUSES = [
+export const INDIAN_PHONE_REGEX = /^[6-9]\d{9}$/;
+export const BOOKING_TYPES = ['Online', 'Walk-In'];
+export const APPOINTMENT_STATUSES = [
   'Scheduled',
   'Checked-In',
   'In-Consultation',
@@ -67,6 +67,5 @@ appointmentSchema.index(
   { unique: true }
 );
 
-module.exports = mongoose.model('Appointment', appointmentSchema);
-module.exports.BOOKING_TYPES = BOOKING_TYPES;
-module.exports.APPOINTMENT_STATUSES = APPOINTMENT_STATUSES;
+const Appointment = mongoose.model('Appointment', appointmentSchema);
+export default Appointment;

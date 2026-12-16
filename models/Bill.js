@@ -1,7 +1,7 @@
-const mongoose = require('mongoose');
+import mongoose from 'mongoose';
 
-const PAYMENT_STATUSES = ['Pending', 'Paid', 'Partially Paid', 'Refunded'];
-const PAYMENT_METHODS = ['UPI', 'Cash', 'Card', 'None'];
+export const PAYMENT_STATUSES = ['Pending', 'Paid', 'Partially Paid', 'Refunded'];
+export const PAYMENT_METHODS = ['UPI', 'Cash', 'Card', 'None'];
 
 const billItemSchema = new mongoose.Schema(
   {
@@ -104,6 +104,5 @@ billSchema.pre('save', function (next) {
   next();
 });
 
-module.exports = mongoose.model('Bill', billSchema);
-module.exports.PAYMENT_STATUSES = PAYMENT_STATUSES;
-module.exports.PAYMENT_METHODS = PAYMENT_METHODS;
+const Bill = mongoose.model('Bill', billSchema);
+export default Bill;

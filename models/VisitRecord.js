@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+import mongoose from 'mongoose';
 
 const prescriptionItemSchema = new mongoose.Schema(
   {
@@ -71,4 +71,5 @@ const visitRecordSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-module.exports = mongoose.model('VisitRecord', visitRecordSchema);
+const VisitRecord = mongoose.model('VisitRecord', visitRecordSchema);
+export default VisitRecord;

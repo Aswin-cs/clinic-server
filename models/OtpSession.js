@@ -1,8 +1,8 @@
-const mongoose = require('mongoose');
+import mongoose from 'mongoose';
 
-const INDIAN_PHONE_REGEX = /^[6-9]\d{9}$/;
-const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
-const MAX_OTP_ATTEMPTS = 5;
+export const INDIAN_PHONE_REGEX = /^[6-9]\d{9}$/;
+export const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const MAX_OTP_ATTEMPTS = 5;
 
 const otpSessionSchema = new mongoose.Schema(
   {
@@ -37,7 +37,5 @@ const otpSessionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-module.exports = mongoose.model('OtpSession', otpSessionSchema);
-module.exports.INDIAN_PHONE_REGEX = INDIAN_PHONE_REGEX;
-module.exports.OTP_TTL_MS = OTP_TTL_MS;
-module.exports.MAX_OTP_ATTEMPTS = MAX_OTP_ATTEMPTS;
+const OtpSession = mongoose.model('OtpSession', otpSessionSchema);
+export default OtpSession;

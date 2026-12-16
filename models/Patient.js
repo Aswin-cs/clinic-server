@@ -1,10 +1,10 @@
-const mongoose = require('mongoose');
+import mongoose from 'mongoose';
 
-const INDIAN_PHONE_REGEX = /^[6-9]\d{9}$/;
-const MAX_FAMILY_MEMBERS = 4;
-const RELATIONS = ['Self', 'Spouse', 'Child', 'Parent', 'Sibling', 'Other'];
-const GENDERS = ['Male', 'Female', 'Other'];
-const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'Unknown', ''];
+export const INDIAN_PHONE_REGEX = /^[6-9]\d{9}$/;
+export const MAX_FAMILY_MEMBERS = 4;
+export const RELATIONS = ['Self', 'Spouse', 'Child', 'Parent', 'Sibling', 'Other'];
+export const GENDERS = ['Male', 'Female', 'Other'];
+export const BLOOD_GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-', 'Unknown', ''];
 
 const patientSchema = new mongoose.Schema(
   {
@@ -87,7 +87,5 @@ patientSchema.pre('save', async function (next) {
   next();
 });
 
-module.exports = mongoose.model('Patient', patientSchema);
-module.exports.MAX_FAMILY_MEMBERS = MAX_FAMILY_MEMBERS;
-module.exports.RELATIONS = RELATIONS;
-module.exports.GENDERS = GENDERS;
+const Patient = mongoose.model('Patient', patientSchema);
+export default Patient;

@@ -1,14 +1,14 @@
-require('dotenv').config();
-const http = require('http');
-const express = require('express');
-const cors = require('cors');
-const cookieParser = require('cookie-parser');
-const { Server } = require('socket.io');
+import 'dotenv/config';
+import http from 'http';
+import express from 'express';
+import cors from 'cors';
+import cookieParser from 'cookie-parser';
+import { Server } from 'socket.io';
 
-const connectDB = require('./config/db');
-const authRoutes = require('./routes/authRoutes');
-const patientRoutes = require('./routes/patientRoutes');
-const clinicRoutes = require('./routes/clinicRoutes');
+import connectDB from './config/db.js';
+import authRoutes from './routes/authRoutes.js';
+import patientRoutes from './routes/patientRoutes.js';
+import clinicRoutes from './routes/clinicRoutes.js';
 
 const app = express();
 const server = http.createServer(app);

@@ -1,10 +1,10 @@
-const jwt = require('jsonwebtoken');
-const Staff = require('../models/Staff');
+import jwt from 'jsonwebtoken';
+import Staff from '../models/Staff.js';
 
 /**
  * Verify JWT from httpOnly cookie (or Bearer header) and attach req.staff.
  */
-const protect = async (req, res, next) => {
+export const protect = async (req, res, next) => {
   try {
     let token = req.cookies?.token;
 
@@ -33,7 +33,7 @@ const protect = async (req, res, next) => {
 /**
  * Restrict route access to specific staff roles.
  */
-const authorize = (...roles) => {
+export const authorize = (...roles) => {
   return (req, res, next) => {
     if (!req.staff || !roles.includes(req.staff.role)) {
       return res.status(403).json({
@@ -43,5 +43,3 @@ const authorize = (...roles) => {
     next();
   };
 };
-
-module.exports = { protect, authorize };

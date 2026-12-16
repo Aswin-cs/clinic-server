@@ -1,17 +1,18 @@
-const crypto = require('crypto');
-const bcrypt = require('bcryptjs');
-const OtpSession = require('../models/OtpSession');
-const Patient = require('../models/Patient');
-
-const { INDIAN_PHONE_REGEX, OTP_TTL_MS, MAX_OTP_ATTEMPTS } = OtpSession;
-const { MAX_FAMILY_MEMBERS } = Patient;
+import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
+import OtpSession, {
+  INDIAN_PHONE_REGEX,
+  OTP_TTL_MS,
+  MAX_OTP_ATTEMPTS,
+} from '../models/OtpSession.js';
+import Patient, { MAX_FAMILY_MEMBERS } from '../models/Patient.js';
 
 /**
  * POST /api/auth/send-otp
  * Generates a 6-digit OTP, stores its bcrypt hash in MongoDB (5-minute TTL),
  * and invalidates any previous OTP sessions for the same Indian mobile number.
  */
-const sendOtp = async (req, res, next) => {
+export const sendOtp = async (req, res, next) => {
   try {
     const phone = String(req.body.phone || '').trim();
 
@@ -56,7 +57,7 @@ const sendOtp = async (req, res, next) => {
  * Verifies the OTP against MongoDB OtpSession (max 5 attempts) and returns
  * up to 4 active family Patient profiles linked to that mobile number.
  */
-const verifyOtp = async (req, res, next) => {
+export const verifyOtp = async (req, res, next) => {
   try {
     const phone = String(req.body.phone || '').trim();
     const otp = String(req.body.otp || '').trim();
@@ -127,5 +128,3 @@ const verifyOtp = async (req, res, next) => {
     next(err);
   }
 };
-
-module.exports = { sendOtp, verifyOtp };

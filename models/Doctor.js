@@ -1,6 +1,6 @@
-const mongoose = require('mongoose');
+import mongoose from 'mongoose';
 
-const DAYS_OF_WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+export const DAYS_OF_WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 const doctorSchema = new mongoose.Schema(
   {
@@ -37,5 +37,5 @@ const doctorSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-module.exports = mongoose.model('Doctor', doctorSchema);
-module.exports.DAYS_OF_WEEK = DAYS_OF_WEEK;
+const Doctor = mongoose.model('Doctor', doctorSchema);
+export default Doctor;

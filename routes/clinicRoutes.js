@@ -1,10 +1,10 @@
-const express = require('express');
-const Doctor = require('../models/Doctor');
-const Patient = require('../models/Patient');
-const Appointment = require('../models/Appointment');
-const VisitRecord = require('../models/VisitRecord');
-const Bill = require('../models/Bill');
-const { protect, authorize } = require('../middleware/authMiddleware');
+import express from 'express';
+import Doctor from '../models/Doctor.js';
+import Patient from '../models/Patient.js';
+import Appointment from '../models/Appointment.js';
+import VisitRecord from '../models/VisitRecord.js';
+import Bill from '../models/Bill.js';
+import { protect, authorize } from '../middleware/authMiddleware.js';
 
 const router = express.Router();
 
@@ -153,4 +153,4 @@ router.get('/bills', protect, async (req, res, next) => {
   }
 });
 
-module.exports = router;
+export default router;

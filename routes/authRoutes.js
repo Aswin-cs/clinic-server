@@ -1,8 +1,8 @@
-const express = require('express');
-const jwt = require('jsonwebtoken');
-const Staff = require('../models/Staff');
-const { protect, authorize } = require('../middleware/authMiddleware');
-const { sendOtp, verifyOtp } = require('../controllers/authController');
+import express from 'express';
+import jwt from 'jsonwebtoken';
+import Staff from '../models/Staff.js';
+import { protect, authorize } from '../middleware/authMiddleware.js';
+import { sendOtp, verifyOtp } from '../controllers/authController.js';
 
 const router = express.Router();
 
@@ -146,4 +146,4 @@ router.patch('/staff/:id', protect, authorize('ADMIN'), async (req, res, next) =
   }
 });
 
-module.exports = router;
+export default router;
