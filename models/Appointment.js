@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
+import { INDIAN_PHONE_REGEX } from '../utils/validators.js';
 
-export const INDIAN_PHONE_REGEX = /^[6-9]\d{9}$/;
 export const BOOKING_TYPES = ['Online', 'Walk-In'];
 export const APPOINTMENT_STATUSES = [
   'Scheduled',

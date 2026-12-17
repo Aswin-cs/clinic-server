@@ -5,8 +5,14 @@ import Appointment from '../models/Appointment.js';
 import VisitRecord from '../models/VisitRecord.js';
 import Bill from '../models/Bill.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
+import {
+  ISO_DATE_REGEX,
+  escapeRegex,
+  pickDefinedFields,
+} from '../utils/validators.js';
 
 const router = express.Router();
+const DEFAULT_QUERY_LIMIT = 100;
 
 // ---------------------------------------------------------------------------
 // Doctors
@@ -41,15 +47,19 @@ router.get('/patients', async (req, res, next) => {
       filter.uhid = String(req.query.uhid).trim();
     }
     if (req.query.search) {
-      const q = String(req.query.search).trim();
-      filter.$or = [
-        { fullName: { $regex: q, $options: 'i' } },
-        { phone: { $regex: q, $options: 'i' } },
-        { uhid: { $regex: q, $options: 'i' } },
-      ];
+      const safePattern = escapeRegex(String(req.query.search).trim());
+      if (safePattern) {
+        filter.$or = [
+          { fullName: { $regex: safePattern, $options: 'i' } },
+          { phone: { $regex: safePattern, $options: 'i' } },
+          { uhid: { $regex: safePattern, $options: 'i' } },
+        ];
+      }
     }
 
-    const patients = await Patient.find(filter).sort({ createdAt: -1 });
+    const patients = await Patient.find(filter)
+      .sort({ createdAt: -1 })
+      .limit(DEFAULT_QUERY_LIMIT);
     res.json({ patients });
   } catch (err) {
     next(err);
@@ -68,15 +78,23 @@ router.get('/appointments', async (req, res, next) => {
     if (req.query.status) filter.status = req.query.status;
     if (req.query.patientId) filter.patientId = req.query.patientId;
     if (req.query.date) {
-      const dayStart = new Date(`${req.query.date}T00:00:00.000Z`);
-      const dayEnd = new Date(`${req.query.date}T23:59:59.999Z`);
+      const dateStr = String(req.query.date).trim();
+      if (!ISO_DATE_REGEX.test(dateStr)) {
+        return res.status(400).json({ message: 'date must be in YYYY-MM-DD format' });
+      }
+      const dayStart = new Date(`${dateStr}T00:00:00.000Z`);
+      const dayEnd = new Date(`${dateStr}T23:59:59.999Z`);
       filter.appointmentDate = { $gte: dayStart, $lte: dayEnd };
     }
 
     const appointments = await Appointment.find(filter)
-      .populate('patientId', 'uhid fullName relation age gender bloodGroup allergies chronicConditions phone')
+      .populate(
+        'patientId',
+        'uhid fullName relation age gender bloodGroup allergies chronicConditions phone'
+      )
       .populate('doctorId', 'name specialization consultationFee')
-      .sort({ appointmentDate: -1, tokenNumber: 1 });
+      .sort({ appointmentDate: -1, tokenNumber: 1 })
+      .limit(DEFAULT_QUERY_LIMIT);
 
     res.json({ appointments });
   } catch (err) {
@@ -91,11 +109,11 @@ router.patch(
   authorize('ADMIN', 'DOCTOR', 'RECEPTIONIST'),
   async (req, res, next) => {
     try {
-      const allowedFields = ['status', 'chiefComplaint', 'timeSlot'];
-      const updates = {};
-      for (const field of allowedFields) {
-        if (req.body[field] !== undefined) updates[field] = req.body[field];
-      }
+      const updates = pickDefinedFields(req.body, [
+        'status',
+        'chiefComplaint',
+        'timeSlot',
+      ]);
 
       const appointment = await Appointment.findByIdAndUpdate(req.params.id, updates, {
         new: true,
@@ -145,7 +163,8 @@ router.get('/bills', protect, async (req, res, next) => {
     const bills = await Bill.find(filter)
       .populate('patientId', 'uhid fullName phone')
       .populate('appointmentId', 'appointmentDate timeSlot tokenNumber')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .limit(DEFAULT_QUERY_LIMIT);
 
     res.json({ bills });
   } catch (err) {

@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
+import { INDIAN_PHONE_REGEX } from '../utils/validators.js';
 
-export const INDIAN_PHONE_REGEX = /^[6-9]\d{9}$/;
 export const OTP_TTL_MS = 5 * 60 * 1000; // 5 minutes
 export const MAX_OTP_ATTEMPTS = 5;
 

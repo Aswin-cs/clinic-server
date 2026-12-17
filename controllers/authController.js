@@ -1,11 +1,13 @@
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import OtpSession, {
-  INDIAN_PHONE_REGEX,
   OTP_TTL_MS,
   MAX_OTP_ATTEMPTS,
 } from '../models/OtpSession.js';
 import Patient, { MAX_FAMILY_MEMBERS } from '../models/Patient.js';
+import { parseIndianPhone } from '../utils/validators.js';
+
+const OTP_FORMAT_REGEX = /^\d{6}$/;
 
 /**
  * POST /api/auth/send-otp
@@ -14,20 +16,12 @@ import Patient, { MAX_FAMILY_MEMBERS } from '../models/Patient.js';
  */
 export const sendOtp = async (req, res, next) => {
   try {
-    const phone = String(req.body.phone || '').trim();
-
-    if (!INDIAN_PHONE_REGEX.test(phone)) {
-      return res.status(400).json({
-        message: 'Please enter a valid 10-digit Indian mobile number starting with 6-9.',
-      });
-    }
-
+    const phone = parseIndianPhone(req.body?.phone);
     const otp = crypto.randomInt(100000, 1000000).toString();
     const otpHash = await bcrypt.hash(otp, 10);
     const expiresAt = new Date(Date.now() + OTP_TTL_MS);
 
     await OtpSession.deleteMany({ phone });
-
     await OtpSession.create({
       phone,
       otpHash,
@@ -59,16 +53,10 @@ export const sendOtp = async (req, res, next) => {
  */
 export const verifyOtp = async (req, res, next) => {
   try {
-    const phone = String(req.body.phone || '').trim();
-    const otp = String(req.body.otp || '').trim();
+    const phone = parseIndianPhone(req.body?.phone);
+    const otp = String(req.body?.otp ?? '').trim();
 
-    if (!INDIAN_PHONE_REGEX.test(phone)) {
-      return res.status(400).json({
-        message: 'Please enter a valid 10-digit Indian mobile number starting with 6-9.',
-      });
-    }
-
-    if (!/^\d{6}$/.test(otp)) {
+    if (!OTP_FORMAT_REGEX.test(otp)) {
       return res.status(400).json({ message: 'Please enter a valid 6-digit OTP.' });
     }
 

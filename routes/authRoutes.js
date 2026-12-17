@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import Staff from '../models/Staff.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
 import { sendOtp, verifyOtp } from '../controllers/authController.js';
+import { pickDefinedFields } from '../utils/validators.js';
 
 const router = express.Router();
 
@@ -12,16 +13,21 @@ router.post('/verify-otp', verifyOtp);
 
 const COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-const signToken = (staffId) => {
-  return jwt.sign({ id: staffId }, process.env.JWT_SECRET, { expiresIn: '7d' });
-};
+const signToken = (staffId) =>
+  jwt.sign({ id: staffId }, process.env.JWT_SECRET, { expiresIn: '7d' });
 
-const getCookieOptions = () => ({
-  httpOnly: true,
-  secure: process.env.NODE_ENV === 'production',
-  sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-  maxAge: COOKIE_MAX_AGE_MS,
-});
+const getCookieOptions = (includeMaxAge = true) => {
+  const isProd = process.env.NODE_ENV === 'production';
+  const options = {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: isProd ? 'none' : 'lax',
+  };
+  if (includeMaxAge) {
+    options.maxAge = COOKIE_MAX_AGE_MS;
+  }
+  return options;
+};
 
 // POST /api/auth/login
 router.post('/login', async (req, res, next) => {
@@ -60,11 +66,7 @@ router.post('/login', async (req, res, next) => {
 
 // POST /api/auth/logout
 router.post('/logout', (req, res) => {
-  res.clearCookie('token', {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax',
-  });
+  res.clearCookie('token', getCookieOptions(false));
   res.json({ message: 'Logged out successfully' });
 });
 
@@ -123,13 +125,12 @@ router.post('/staff', protect, authorize('ADMIN'), async (req, res, next) => {
 // PATCH /api/auth/staff/:id (ADMIN only)
 router.patch('/staff/:id', protect, authorize('ADMIN'), async (req, res, next) => {
   try {
-    const allowedFields = ['name', 'role', 'specialization', 'isActive'];
-    const updates = {};
-    for (const field of allowedFields) {
-      if (req.body[field] !== undefined) {
-        updates[field] = req.body[field];
-      }
-    }
+    const updates = pickDefinedFields(req.body, [
+      'name',
+      'role',
+      'specialization',
+      'isActive',
+    ]);
 
     const staff = await Staff.findByIdAndUpdate(req.params.id, updates, {
       new: true,

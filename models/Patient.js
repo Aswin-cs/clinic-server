@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
+import { INDIAN_PHONE_REGEX } from '../utils/validators.js';
 
-export const INDIAN_PHONE_REGEX = /^[6-9]\d{9}$/;
 export const MAX_FAMILY_MEMBERS = 4;
 export const RELATIONS = ['Self', 'Spouse', 'Child', 'Parent', 'Sibling', 'Other'];
 export const GENDERS = ['Male', 'Female', 'Other'];

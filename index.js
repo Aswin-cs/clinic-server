@@ -3,6 +3,7 @@ import http from 'http';
 import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
+import mongoose from 'mongoose';
 import { Server } from 'socket.io';
 
 import connectDB from './config/db.js';
@@ -36,7 +37,7 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 
 // Health check
@@ -56,17 +57,52 @@ app.use((req, res) => {
 
 // Global error handler
 app.use((err, req, res, next) => {
-  console.error(err);
-  const statusCode = err.statusCode || (err.name === 'ValidationError' ? 400 : 500);
-  res.status(statusCode).json({
+  if (err.name === 'ValidationError') {
+    const firstMessage = Object.values(err.errors || {})[0]?.message || err.message;
+    return res.status(400).json({ message: firstMessage });
+  }
+
+  if (err.name === 'CastError') {
+    return res.status(400).json({ message: `Invalid ${err.path}: ${err.value}` });
+  }
+
+  if (err.code === 11000) {
+    const duplicateField = Object.keys(err.keyPattern || {})[0] || 'field';
+    return res.status(409).json({ message: `Duplicate value for ${duplicateField}` });
+  }
+
+  const statusCode = err.statusCode || 500;
+  if (statusCode >= 500) {
+    console.error(err);
+  }
+  return res.status(statusCode).json({
     message: err.message || 'Internal Server Error',
   });
 });
 
 const PORT = process.env.PORT || 5000;
 
-connectDB().then(() => {
-  server.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
+const startServer = async () => {
+  try {
+    await connectDB();
+    server.listen(PORT, () => {
+      console.log(`Server running on port ${PORT}`);
+    });
+  } catch (err) {
+    console.error(`Server startup failed: ${err.message}`);
+    process.exit(1);
+  }
+};
+
+const shutdown = async (signal) => {
+  console.log(`${signal} received, shutting down gracefully...`);
+  server.close(async () => {
+    await mongoose.connection.close();
+    process.exit(0);
   });
-});
+};
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+startServer();

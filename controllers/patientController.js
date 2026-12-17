@@ -1,10 +1,11 @@
 import crypto from 'crypto';
-import OtpSession, { INDIAN_PHONE_REGEX } from '../models/OtpSession.js';
+import OtpSession from '../models/OtpSession.js';
 import Patient, { MAX_FAMILY_MEMBERS } from '../models/Patient.js';
+import { parseIndianPhone, sanitizeStringList } from '../utils/validators.js';
 
 const generateUhid = () => {
   const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const randomPart = crypto.randomInt(1000, 10000);
+  const randomPart = crypto.randomBytes(3).toString('hex').toUpperCase();
   return `CLN-${datePart}-${randomPart}`;
 };
 
@@ -15,7 +16,7 @@ const generateUhid = () => {
  */
 export const createPatient = async (req, res, next) => {
   try {
-    const phone = String(req.body.phone || '').trim();
+    const phone = parseIndianPhone(req.body?.phone);
     const {
       fullName,
       relation,
@@ -24,13 +25,7 @@ export const createPatient = async (req, res, next) => {
       bloodGroup,
       allergies,
       chronicConditions,
-    } = req.body;
-
-    if (!INDIAN_PHONE_REGEX.test(phone)) {
-      return res.status(400).json({
-        message: 'Please enter a valid 10-digit Indian mobile number starting with 6-9.',
-      });
-    }
+    } = req.body ?? {};
 
     // Verify OTP session state directly from MongoDB (no localStorage/sessionStorage).
     const verifiedSession = await OtpSession.findOne({
@@ -60,8 +55,8 @@ export const createPatient = async (req, res, next) => {
       age,
       gender,
       bloodGroup,
-      allergies: Array.isArray(allergies) ? allergies : [],
-      chronicConditions: Array.isArray(chronicConditions) ? chronicConditions : [],
+      allergies: sanitizeStringList(allergies),
+      chronicConditions: sanitizeStringList(chronicConditions),
       isActive: true,
     });
 
@@ -74,9 +69,6 @@ export const createPatient = async (req, res, next) => {
       remainingSlots: Math.max(0, MAX_FAMILY_MEMBERS - newActiveCount),
     });
   } catch (err) {
-    if (err.statusCode === 400) {
-      return res.status(400).json({ message: err.message });
-    }
     next(err);
   }
 };
