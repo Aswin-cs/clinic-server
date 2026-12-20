@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'crypto';
 import Doctor from '../models/Doctor.js';
 import Patient from '../models/Patient.js';
 import Appointment from '../models/Appointment.js';
@@ -8,11 +9,18 @@ import { protect, authorize } from '../middleware/authMiddleware.js';
 import {
   ISO_DATE_REGEX,
   escapeRegex,
+  parseIndianPhone,
   pickDefinedFields,
 } from '../utils/validators.js';
 
 const router = express.Router();
 const DEFAULT_QUERY_LIMIT = 100;
+
+const generateInvoiceNumber = () => {
+  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const randomPart = crypto.randomBytes(2).toString('hex').toUpperCase();
+  return `INV-${datePart}-${randomPart}`;
+};
 
 // ---------------------------------------------------------------------------
 // Doctors
@@ -102,6 +110,92 @@ router.get('/appointments', async (req, res, next) => {
   }
 });
 
+// POST /api/clinic/appointments
+router.post(
+  '/appointments',
+  protect,
+  authorize('ADMIN', 'DOCTOR', 'RECEPTIONIST'),
+  async (req, res, next) => {
+    try {
+      const {
+        patientId,
+        doctorId,
+        bookedByPhone,
+        appointmentDate,
+        timeSlot,
+        bookingType,
+        chiefComplaint,
+      } = req.body ?? {};
+
+      if (!patientId || !doctorId) {
+        return res
+          .status(400)
+          .json({ message: 'patientId and doctorId are required' });
+      }
+
+      const phone = parseIndianPhone(bookedByPhone);
+      const dateStr =
+        appointmentDate && ISO_DATE_REGEX.test(String(appointmentDate).trim())
+          ? String(appointmentDate).trim()
+          : new Date().toISOString().slice(0, 10);
+      const normalizedDate = new Date(`${dateStr}T00:00:00.000Z`);
+
+      const [patient, doctor] = await Promise.all([
+        Patient.findById(patientId),
+        Doctor.findById(doctorId),
+      ]);
+
+      if (!patient) {
+        return res.status(404).json({ message: 'Patient not found' });
+      }
+      if (!doctor) {
+        return res.status(404).json({ message: 'Doctor not found' });
+      }
+
+      const lastAppt = await Appointment.findOne({
+        doctorId,
+        appointmentDate: normalizedDate,
+      })
+        .sort({ tokenNumber: -1 })
+        .select('tokenNumber');
+
+      const nextToken = (lastAppt?.tokenNumber || 0) + 1;
+
+      const created = await Appointment.create({
+        patientId,
+        doctorId,
+        bookedByPhone: phone,
+        appointmentDate: normalizedDate,
+        timeSlot:
+          String(timeSlot || '').trim() ||
+          new Date().toLocaleTimeString('en-IN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true,
+          }),
+        tokenNumber: nextToken,
+        bookingType: bookingType === 'Online' ? 'Online' : 'Walk-In',
+        status: 'Scheduled',
+        chiefComplaint: String(chiefComplaint || '').trim(),
+      });
+
+      const appointment = await Appointment.findById(created._id)
+        .populate(
+          'patientId',
+          'uhid fullName relation age gender bloodGroup allergies chronicConditions phone'
+        )
+        .populate('doctorId', 'name specialization consultationFee');
+
+      const io = req.app.get('io');
+      if (io) io.emit('queue:updated', { type: 'CREATED', appointment });
+
+      return res.status(201).json({ appointment });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // PATCH /api/clinic/appointments/:id
 router.patch(
   '/appointments/:id',
@@ -161,8 +255,8 @@ router.get('/bills', protect, async (req, res, next) => {
     if (req.query.paymentStatus) filter.paymentStatus = req.query.paymentStatus;
 
     const bills = await Bill.find(filter)
-      .populate('patientId', 'uhid fullName phone')
-      .populate('appointmentId', 'appointmentDate timeSlot tokenNumber')
+      .populate('patientId', 'uhid fullName phone age gender relation')
+      .populate('appointmentId', 'appointmentDate timeSlot tokenNumber chiefComplaint doctorId')
       .sort({ createdAt: -1 })
       .limit(DEFAULT_QUERY_LIMIT);
 
@@ -171,5 +265,66 @@ router.get('/bills', protect, async (req, res, next) => {
     next(err);
   }
 });
+
+// POST /api/clinic/bills (create or update bill for an appointment)
+router.post(
+  '/bills',
+  protect,
+  authorize('ADMIN', 'DOCTOR', 'RECEPTIONIST'),
+  async (req, res, next) => {
+    try {
+      const {
+        appointmentId,
+        patientId,
+        items,
+        discount,
+        paymentStatus,
+        paymentMethod,
+      } = req.body ?? {};
+
+      if (!appointmentId) {
+        return res.status(400).json({ message: 'appointmentId is required' });
+      }
+
+      const appointment = await Appointment.findById(appointmentId);
+      if (!appointment) {
+        return res.status(404).json({ message: 'Appointment not found' });
+      }
+
+      const resolvedPatientId = patientId || appointment.patientId;
+      let bill = await Bill.findOne({ appointmentId });
+      const isNew = !bill;
+
+      if (isNew) {
+        bill = new Bill({
+          invoiceNumber: generateInvoiceNumber(),
+          appointmentId,
+          patientId: resolvedPatientId,
+          items: Array.isArray(items) ? items : [],
+          discount: Math.max(0, Number(discount) || 0),
+          paymentStatus: paymentStatus || 'Pending',
+          paymentMethod: paymentMethod || 'None',
+        });
+      } else {
+        if (Array.isArray(items)) bill.items = items;
+        if (discount !== undefined) {
+          bill.discount = Math.max(0, Number(discount) || 0);
+        }
+        if (paymentStatus) bill.paymentStatus = paymentStatus;
+        if (paymentMethod) bill.paymentMethod = paymentMethod;
+      }
+
+      await bill.save();
+
+      const populated = await Bill.findById(bill._id)
+        .populate('patientId', 'uhid fullName phone age gender relation')
+        .populate('appointmentId', 'appointmentDate timeSlot tokenNumber chiefComplaint doctorId');
+
+      return res.status(isNew ? 201 : 200).json({ bill: populated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 export default router;
