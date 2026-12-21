@@ -84,9 +84,18 @@ const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
   try {
+    console.log('Starting Clinic Booking API server...');
     await connectDB();
     server.listen(PORT, () => {
-      console.log(`Server running on port ${PORT}`);
+      const env = process.env.NODE_ENV || 'development';
+      console.log('------------------------------------------------');
+      console.log(`Server running in ${env} mode`);
+      console.log(`API URL:       http://localhost:${PORT}/api`);
+      console.log(`Health Check:  http://localhost:${PORT}/api/health`);
+      console.log(`Client Origin: ${clientOrigin}`);
+      console.log('Socket.IO:     enabled (real-time queue updates)');
+      console.log('Routes:        /api/auth, /api/patients, /api/clinic');
+      console.log('------------------------------------------------');
     });
   } catch (err) {
     console.error(`Server startup failed: ${err.message}`);
