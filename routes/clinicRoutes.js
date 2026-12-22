@@ -65,10 +65,32 @@ router.get('/patients', async (req, res, next) => {
       }
     }
 
-    const patients = await Patient.find(filter)
-      .sort({ createdAt: -1 })
-      .limit(DEFAULT_QUERY_LIMIT);
-    res.json({ patients });
+    const rawPage = Number.parseInt(String(req.query.page ?? '1'), 10);
+    const rawLimit = Number.parseInt(
+      String(req.query.limit ?? DEFAULT_QUERY_LIMIT),
+      10
+    );
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(rawLimit, DEFAULT_QUERY_LIMIT)
+        : DEFAULT_QUERY_LIMIT;
+    const skip = (page - 1) * limit;
+
+    const [patients, total] = await Promise.all([
+      Patient.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Patient.countDocuments(filter),
+    ]);
+
+    res.json({
+      patients,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -220,10 +242,15 @@ router.patch(
         return res.status(404).json({ message: 'Appointment not found' });
       }
 
+      const bill =
+        appointment.status === 'In-Consultation'
+          ? await Bill.findOne({ appointmentId: appointment._id })
+          : null;
+
       const io = req.app.get('io');
       if (io) io.emit('queue:updated', { type: 'UPDATED', appointment });
 
-      res.json({ appointment });
+      res.json(bill ? { appointment, bill } : { appointment });
     } catch (err) {
       next(err);
     }
@@ -278,12 +305,22 @@ router.post(
         patientId,
         items,
         discount,
+        amountPaid,
         paymentStatus,
         paymentMethod,
       } = req.body ?? {};
 
       if (!appointmentId) {
         return res.status(400).json({ message: 'appointmentId is required' });
+      }
+
+      if (amountPaid !== undefined) {
+        const parsedPaid = Number(amountPaid);
+        if (!Number.isFinite(parsedPaid) || parsedPaid < 0) {
+          return res
+            .status(400)
+            .json({ message: 'amountPaid must be a non-negative number' });
+        }
       }
 
       const appointment = await Appointment.findById(appointmentId);
@@ -302,6 +339,8 @@ router.post(
           patientId: resolvedPatientId,
           items: Array.isArray(items) ? items : [],
           discount: Math.max(0, Number(discount) || 0),
+          amountPaid:
+            amountPaid !== undefined ? Math.max(0, Number(amountPaid)) : 0,
           paymentStatus: paymentStatus || 'Pending',
           paymentMethod: paymentMethod || 'None',
         });
@@ -310,10 +349,14 @@ router.post(
         if (discount !== undefined) {
           bill.discount = Math.max(0, Number(discount) || 0);
         }
+        if (amountPaid !== undefined) {
+          bill.amountPaid = Math.max(0, Number(amountPaid));
+        }
         if (paymentStatus) bill.paymentStatus = paymentStatus;
         if (paymentMethod) bill.paymentMethod = paymentMethod;
       }
 
+      // Bill pre('save') authoritatively recomputes subTotal, grandTotal, dueAmount, and status.
       await bill.save();
 
       const populated = await Bill.findById(bill._id)

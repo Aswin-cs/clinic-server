@@ -18,7 +18,8 @@ export const sendOtp = async (req, res, next) => {
   try {
     const phone = parseIndianPhone(req.body?.phone);
     const otp = crypto.randomInt(100000, 1000000).toString();
-    const otpHash = await bcrypt.hash(otp, 10);
+    const otpHash = otp;
+    // const otpHash = await bcrypt.hash(otp, 10);
     const expiresAt = new Date(Date.now() + OTP_TTL_MS);
 
     await OtpSession.deleteMany({ phone });
@@ -77,7 +78,8 @@ export const verifyOtp = async (req, res, next) => {
       });
     }
 
-    const isMatch = await bcrypt.compare(otp, session.otpHash);
+    const isMatch = otp == session.otpHash
+    // const isMatch = await bcrypt.compare(otp, session.otpHash);
     if (!isMatch) {
       session.attempts += 1;
       await session.save();

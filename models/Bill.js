@@ -67,6 +67,16 @@ const billSchema = new mongoose.Schema(
       default: 0,
       min: 0,
     },
+    amountPaid: {
+      type: Number, // INR (₹)
+      default: 0,
+      min: [0, 'Amount paid cannot be negative'],
+    },
+    dueAmount: {
+      type: Number, // INR (₹)
+      default: 0,
+      min: [0, 'Due amount cannot be negative'],
+    },
     paymentStatus: {
       type: String,
       enum: PAYMENT_STATUSES,
@@ -84,7 +94,7 @@ const billSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-// Recompute item amounts, subTotal, and grandTotal in INR (₹) before saving.
+// Recompute item amounts, subTotal, grandTotal, amountPaid, and dueAmount in INR (₹) before saving.
 billSchema.pre('save', function (next) {
   let subTotal = 0;
   for (const item of this.items) {
@@ -93,9 +103,36 @@ billSchema.pre('save', function (next) {
   }
 
   const discount = Math.max(0, Number(this.discount || 0));
+  const grandTotal = Math.max(0, subTotal - discount);
   this.subTotal = subTotal;
   this.discount = discount;
-  this.grandTotal = Math.max(0, subTotal - discount);
+  this.grandTotal = grandTotal;
+
+  // Compute clamped amountPaid and authoritative dueAmount.
+  let paid = Math.max(0, Number(this.amountPaid || 0));
+  if (
+    !this.isModified('amountPaid') &&
+    this.paymentStatus === 'Paid' &&
+    paid === 0
+  ) {
+    paid = grandTotal;
+  }
+  paid = Math.min(paid, grandTotal);
+  const due = Math.max(0, grandTotal - paid);
+
+  this.amountPaid = paid;
+  this.dueAmount = due;
+
+  // Keep paymentStatus synchronized unless explicitly marked Refunded.
+  if (this.paymentStatus !== 'Refunded') {
+    if (grandTotal > 0 && due === 0) {
+      this.paymentStatus = 'Paid';
+    } else if (paid > 0 && due > 0) {
+      this.paymentStatus = 'Partially Paid';
+    } else if (grandTotal > 0 && paid === 0) {
+      this.paymentStatus = 'Pending';
+    }
+  }
 
   if (this.paymentStatus === 'Paid' && !this.paidAt) {
     this.paidAt = new Date();
