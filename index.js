@@ -10,6 +10,7 @@ import connectDB from './config/db.js';
 import authRoutes from './routes/authRoutes.js';
 import patientRoutes from './routes/patientRoutes.js';
 import clinicRoutes from './routes/clinicRoutes.js';
+import aiRoutes from './routes/aiRoutes.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -27,7 +28,7 @@ const io = new Server(server, {
 app.set('io', io);
 
 io.on('connection', (socket) => {
-  socket.on('disconnect', () => {});
+  socket.on('disconnect', () => { });
 });
 
 // Core middleware
@@ -49,6 +50,7 @@ app.get('/api/health', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/patients', patientRoutes);
 app.use('/api/clinic', clinicRoutes);
+app.use('/api/ai', aiRoutes);
 
 // 404 handler
 app.use((req, res) => {
@@ -94,7 +96,7 @@ const startServer = async () => {
       console.log(`Health Check:  http://localhost:${PORT}/api/health`);
       console.log(`Client Origin: ${clientOrigin}`);
       console.log('Socket.IO:     enabled (real-time queue updates)');
-      console.log('Routes:        /api/auth, /api/patients, /api/clinic');
+      console.log('Routes:        /api/auth, /api/patients, /api/clinic, /api/ai');
       console.log('------------------------------------------------');
     });
   } catch (err) {
