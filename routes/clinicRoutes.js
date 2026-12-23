@@ -5,6 +5,7 @@ import Patient from '../models/Patient.js';
 import Appointment from '../models/Appointment.js';
 import VisitRecord from '../models/VisitRecord.js';
 import Bill from '../models/Bill.js';
+import OtpSession from '../models/OtpSession.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
 import {
   ISO_DATE_REGEX,
@@ -156,6 +157,20 @@ router.post(
       }
 
       const phone = parseIndianPhone(bookedByPhone);
+
+      const verifiedSession = await OtpSession.findOne({
+        phone,
+        verified: true,
+        expiresAt: { $gt: new Date() },
+      }).sort({ createdAt: -1 });
+
+      if (!verifiedSession) {
+        return res.status(401).json({
+          message:
+            'Mobile number must be OTP-verified before booking an appointment.',
+        });
+      }
+
       const dateStr =
         appointmentDate && ISO_DATE_REGEX.test(String(appointmentDate).trim())
           ? String(appointmentDate).trim()
