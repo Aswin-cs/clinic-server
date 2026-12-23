@@ -3,30 +3,14 @@ import Patient from '../models/Patient.js';
 import Appointment from '../models/Appointment.js';
 import Bill from '../models/Bill.js';
 import Doctor from '../models/Doctor.js';
-
-const MAX_MENTIONED_PATIENTS = 5;
-const MAX_RECORDS_PER_MODEL = 50;
-const MAX_HISTORY_TURNS = 10;
-
-// Ordered free-tier Gemini / Gemma fallback chain.
-// Older/deprecated or rate-limited models automatically fall back to the next entry.
-const DEFAULT_FREE_TIER_MODELS = [
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
-  'gemini-2.0-flash-lite',
-  'gemini-1.5-flash',
-  'gemini-1.5-flash-8b',
-  'gemma-3-27b-it',
-];
-
-const getModelChain = () => {
-  const envPrimary = process.env.GEMINI_MODEL?.trim();
-  const chain = envPrimary
-    ? [envPrimary, ...DEFAULT_FREE_TIER_MODELS]
-    : [...DEFAULT_FREE_TIER_MODELS];
-  return [...new Set(chain)];
-};
+import {
+  AI_GENERATION_CONFIG,
+  AI_LIMITS,
+  buildSystemInstruction,
+  createGeminiClient,
+  getGeminiApiKey,
+  getModelChain,
+} from '../config/aiConfig.js';
 
 /**
  * Strictly read-only MongoDB fetcher scoped ONLY to explicitly @mentioned patient IDs.
@@ -39,7 +23,7 @@ async function fetchScopedPatientContext(patientIds = []) {
         .map((id) => String(id || '').trim())
         .filter((id) => mongoose.Types.ObjectId.isValid(id))
     ),
-  ].slice(0, MAX_MENTIONED_PATIENTS);
+  ].slice(0, AI_LIMITS.maxMentionedPatients);
 
   if (validIds.length === 0) {
     return {
@@ -62,14 +46,14 @@ async function fetchScopedPatientContext(patientIds = []) {
         'patientId doctorId appointmentDate timeSlot tokenNumber bookingType status chiefComplaint createdAt'
       )
       .sort({ appointmentDate: -1, tokenNumber: -1 })
-      .limit(MAX_RECORDS_PER_MODEL)
+      .limit(AI_LIMITS.maxRecordsPerModel)
       .lean(),
     Bill.find({ patientId: { $in: objectIds } })
       .select(
         'invoiceNumber appointmentId patientId items subTotal discount grandTotal amountPaid dueAmount paymentStatus paymentMethod paidAt createdAt'
       )
       .sort({ createdAt: -1 })
-      .limit(MAX_RECORDS_PER_MODEL)
+      .limit(AI_LIMITS.maxRecordsPerModel)
       .lean(),
   ]);
 
@@ -190,34 +174,6 @@ async function fetchScopedPatientContext(patientIds = []) {
   };
 }
 
-function buildSystemInstruction(contextSummary) {
-  const baseRules = [
-    'You are CarePlus Clinic Desk Assistant, a strictly READ-ONLY AI helper for authorized clinic staff.',
-    'STRICT SECURITY & READ-ONLY RULES:',
-    '1. You can ONLY read the patient data explicitly provided in the JSON context below.',
-    '2. You CANNOT create, edit, update, book, cancel, settle, or delete any database records. If asked to modify data, politely explain you are read-only and direct staff to /booking, /queue, or /patients.',
-    '3. You DO NOT have access to any other patients, appointments, bills, or doctors outside the provided JSON context. Never fabricate or speculate about records that are not present.',
-    '4. Format currency in Indian Rupees (INR / ₹). Keep answers clear, concise, well-structured, and helpful for front-desk staff and doctors.',
-  ];
-
-  if (!contextSummary) {
-    return [
-      ...baseRules,
-      '',
-      'CURRENT DATA CONTEXT: NONE.',
-      'No patients were @mentioned in this message. You have zero database records attached for this turn.',
-      'If the user asks about a specific patient, appointment, bill, or doctor, ask them to type "@" in the input box to search and attach the patient first.',
-    ].join('\n');
-  }
-
-  return [
-    ...baseRules,
-    '',
-    'CURRENT SCOPED READ-ONLY DATABASE CONTEXT (JSON):',
-    JSON.stringify(contextSummary),
-  ].join('\n');
-}
-
 function shouldFallback(status, message = '') {
   if ([404, 408, 429, 500, 502, 503, 504].includes(status)) return true;
   const lower = String(message).toLowerCase();
@@ -231,68 +187,46 @@ function shouldFallback(status, message = '') {
   );
 }
 
-async function callGeminiWithFallback({ apiKey, systemInstruction, contents }) {
+async function callGeminiWithFallback({ client, systemInstruction, contents }) {
   const models = getModelChain();
   const attempts = [];
 
   for (const model of models) {
     try {
-      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        model
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-      // Gemma models do not always support systemInstruction; prepend cleanly when needed
+      // Gemma models may not accept systemInstruction in config; prepend cleanly when needed
       const isGemma = model.toLowerCase().startsWith('gemma');
-      const payload = isGemma
-        ? {
-            contents: [
-              {
-                role: 'user',
-                parts: [{ text: `${systemInstruction}\n\nUser request follows.` }],
-              },
-              {
-                role: 'model',
-                parts: [{ text: 'Understood. I will follow these read-only instructions.' }],
-              },
-              ...contents,
-            ],
-          }
+      const requestContents = isGemma
+        ? [
+            {
+              role: 'user',
+              parts: [{ text: `${systemInstruction}\n\nUser request follows.` }],
+            },
+            {
+              role: 'model',
+              parts: [
+                {
+                  text: 'Understood. I will follow these read-only instructions.',
+                },
+              ],
+            },
+            ...contents,
+          ]
+        : contents;
+
+      const config = isGemma
+        ? { ...AI_GENERATION_CONFIG }
         : {
-            systemInstruction: {
-              parts: [{ text: systemInstruction }],
-            },
-            contents,
-            generationConfig: {
-              temperature: 0.25,
-              maxOutputTokens: 1024,
-            },
+            systemInstruction,
+            ...AI_GENERATION_CONFIG,
           };
 
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+      const response = await client.models.generateContent({
+        model,
+        contents: requestContents,
+        config,
       });
 
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        const errMessage = data?.error?.message || `HTTP ${response.status}`;
-        attempts.push({ model, status: response.status, error: errMessage });
-
-        if (shouldFallback(response.status, errMessage)) {
-          continue;
-        }
-
-        const fatalError = new Error(errMessage);
-        fatalError.statusCode = response.status;
-        throw fatalError;
-      }
-
-      const replyText = (data?.candidates?.[0]?.content?.parts || [])
-        .map((part) => part.text || '')
-        .join('')
-        .trim();
+      const replyText = String(response?.text ?? '').trim();
 
       if (!replyText) {
         attempts.push({ model, status: 200, error: 'Empty response text' });
@@ -305,14 +239,17 @@ async function callGeminiWithFallback({ apiKey, systemInstruction, contents }) {
         fallbackAttempts: attempts.length,
       };
     } catch (err) {
-      if (err.statusCode && !shouldFallback(err.statusCode, err.message)) {
-        throw err;
+      const status = Number(err?.status ?? err?.statusCode ?? 0);
+      const errMessage = err?.message || 'SDK error';
+      attempts.push({ model, status, error: errMessage });
+
+      if (shouldFallback(status, errMessage)) {
+        continue;
       }
-      attempts.push({
-        model,
-        status: err.statusCode || 0,
-        error: err.message || 'Network error',
-      });
+
+      const fatalError = new Error(errMessage);
+      fatalError.statusCode = status || 500;
+      throw fatalError;
     }
   }
 
@@ -331,8 +268,8 @@ async function callGeminiWithFallback({ apiKey, systemInstruction, contents }) {
  */
 export async function chatWithAssistant(req, res, next) {
   try {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
+    const client = createGeminiClient();
+    if (!client) {
       return res.status(503).json({
         message:
           'GEMINI_API_KEY is not configured in server/.env. Add your Gemini API key and restart the server.',
@@ -343,10 +280,10 @@ export async function chatWithAssistant(req, res, next) {
     if (!message) {
       return res.status(400).json({ message: 'Message is required' });
     }
-    if (message.length > 2000) {
-      return res
-        .status(400)
-        .json({ message: 'Message must be 2000 characters or fewer' });
+    if (message.length > AI_LIMITS.maxMessageLength) {
+      return res.status(400).json({
+        message: `Message must be ${AI_LIMITS.maxMessageLength} characters or fewer`,
+      });
     }
 
     const patientIds = Array.isArray(req.body?.patientIds)
@@ -357,14 +294,14 @@ export async function chatWithAssistant(req, res, next) {
       await fetchScopedPatientContext(patientIds);
 
     const rawHistory = Array.isArray(req.body?.history)
-      ? req.body.history.slice(-MAX_HISTORY_TURNS)
+      ? req.body.history.slice(-AI_LIMITS.maxHistoryTurns)
       : [];
 
     const contents = rawHistory
       .filter((turn) => turn && typeof turn.text === 'string' && turn.text.trim())
       .map((turn) => ({
         role: turn.role === 'model' ? 'model' : 'user',
-        parts: [{ text: turn.text.trim().slice(0, 2000) }],
+        parts: [{ text: turn.text.trim().slice(0, AI_LIMITS.maxMessageLength) }],
       }));
 
     contents.push({
@@ -374,7 +311,7 @@ export async function chatWithAssistant(req, res, next) {
 
     const systemInstruction = buildSystemInstruction(contextSummary);
     const result = await callGeminiWithFallback({
-      apiKey,
+      client,
       systemInstruction,
       contents,
     });
@@ -397,7 +334,7 @@ export async function chatWithAssistant(req, res, next) {
  */
 export function getAssistantStatus(req, res) {
   return res.json({
-    configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+    configured: Boolean(getGeminiApiKey()),
     readOnly: true,
     scope: 'ONLY_MENTIONED_PATIENTS',
     models: getModelChain(),
