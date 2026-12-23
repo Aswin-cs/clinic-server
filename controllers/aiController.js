@@ -3,30 +3,155 @@ import Patient from '../models/Patient.js';
 import Appointment from '../models/Appointment.js';
 import Bill from '../models/Bill.js';
 import Doctor from '../models/Doctor.js';
+import VisitRecord from '../models/VisitRecord.js';
+import { escapeRegex } from '../utils/validators.js';
 import {
   AI_GENERATION_CONFIG,
   AI_LIMITS,
   buildSystemInstruction,
+  chatRouterSchema,
   createGeminiClient,
   getGeminiApiKey,
   getModelChain,
 } from '../config/aiConfig.js';
 
-/**
- * Strictly read-only MongoDB fetcher scoped ONLY to explicitly @mentioned patient IDs.
- * Never queries other patients or unrelated doctors/appointments/bills.
- */
-async function fetchScopedPatientContext(patientIds = []) {
-  const validIds = [
+const MODEL_REGISTRY = {
+  Bill: {
+    Model: Bill,
+    requiresPatientScope: true,
+    patientScopeField: 'patientId',
+    select:
+      'invoiceNumber appointmentId patientId items subTotal discount grandTotal amountPaid dueAmount paymentStatus paymentMethod paidAt createdAt',
+    allowedFields: new Set([
+      'invoiceNumber',
+      'paymentStatus',
+      'paymentMethod',
+      'dueAmount',
+      'grandTotal',
+      'amountPaid',
+      'subTotal',
+      'discount',
+      'createdAt',
+    ]),
+    numericFields: new Set([
+      'dueAmount',
+      'grandTotal',
+      'amountPaid',
+      'subTotal',
+      'discount',
+    ]),
+    booleanFields: new Set(),
+    dateFields: new Set(['createdAt']),
+    populateFields: {
+      patientId: 'uhid fullName phone relation',
+      appointmentId: 'appointmentDate timeSlot tokenNumber status',
+    },
+  },
+  Appointment: {
+    Model: Appointment,
+    requiresPatientScope: true,
+    patientScopeField: 'patientId',
+    select:
+      'patientId doctorId appointmentDate timeSlot tokenNumber bookingType status chiefComplaint createdAt',
+    allowedFields: new Set([
+      'status',
+      'bookingType',
+      'appointmentDate',
+      'timeSlot',
+      'tokenNumber',
+      'chiefComplaint',
+      'createdAt',
+    ]),
+    numericFields: new Set(['tokenNumber']),
+    booleanFields: new Set(),
+    dateFields: new Set(['appointmentDate', 'createdAt']),
+    populateFields: {
+      patientId: 'uhid fullName phone relation',
+      doctorId: 'name specialization consultationFee',
+    },
+  },
+  Patient: {
+    Model: Patient,
+    requiresPatientScope: true,
+    patientScopeField: '_id',
+    select:
+      'uhid fullName phone relation age gender bloodGroup allergies chronicConditions isActive createdAt',
+    allowedFields: new Set([
+      'uhid',
+      'fullName',
+      'phone',
+      'relation',
+      'age',
+      'gender',
+      'bloodGroup',
+      'isActive',
+    ]),
+    numericFields: new Set(['age']),
+    booleanFields: new Set(['isActive']),
+    dateFields: new Set(),
+    populateFields: {},
+  },
+  Doctor: {
+    Model: Doctor,
+    requiresPatientScope: false,
+    patientScopeField: null,
+    select:
+      'name specialization consultationFee availableDays slotDurationMins isAvailableToday',
+    allowedFields: new Set([
+      'name',
+      'specialization',
+      'consultationFee',
+      'isAvailableToday',
+      'slotDurationMins',
+    ]),
+    numericFields: new Set(['consultationFee', 'slotDurationMins']),
+    booleanFields: new Set(['isAvailableToday']),
+    dateFields: new Set(),
+    populateFields: {},
+  },
+  VisitRecord: {
+    Model: VisitRecord,
+    requiresPatientScope: true,
+    patientScopeField: 'patientId',
+    select:
+      'appointmentId patientId doctorId vitals diagnosis clinicalNotes prescriptions followUpDate createdAt',
+    allowedFields: new Set([
+      'diagnosis',
+      'clinicalNotes',
+      'followUpDate',
+      'createdAt',
+    ]),
+    numericFields: new Set(),
+    booleanFields: new Set(),
+    dateFields: new Set(['followUpDate', 'createdAt']),
+    populateFields: {
+      patientId: 'uhid fullName phone',
+      doctorId: 'name specialization',
+      appointmentId: 'appointmentDate timeSlot tokenNumber status',
+    },
+  },
+};
+
+function sanitizeValidObjectIds(patientIds = []) {
+  return [
     ...new Set(
       (Array.isArray(patientIds) ? patientIds : [])
         .map((id) => String(id || '').trim())
         .filter((id) => mongoose.Types.ObjectId.isValid(id))
     ),
   ].slice(0, AI_LIMITS.maxMentionedPatients);
+}
+
+/**
+ * Strictly read-only MongoDB fetcher scoped ONLY to explicitly @mentioned patient IDs.
+ * Never queries other patients or unrelated doctors/appointments/bills.
+ */
+async function fetchScopedPatientContext(patientIds = []) {
+  const validIds = sanitizeValidObjectIds(patientIds);
 
   if (validIds.length === 0) {
     return {
+      validIds: [],
       scopedPatients: [],
       contextSummary: null,
     };
@@ -129,9 +254,18 @@ async function fetchScopedPatientContext(patientIds = []) {
         createdAt: b.createdAt ? new Date(b.createdAt).toISOString() : null,
       }));
 
-    const totalBilled = patientBills.reduce((sum, b) => sum + (b.grandTotalINR || 0), 0);
-    const totalPaid = patientBills.reduce((sum, b) => sum + (b.amountPaidINR || 0), 0);
-    const totalDue = patientBills.reduce((sum, b) => sum + (b.dueAmountINR || 0), 0);
+    const totalBilled = patientBills.reduce(
+      (sum, b) => sum + (b.grandTotalINR || 0),
+      0
+    );
+    const totalPaid = patientBills.reduce(
+      (sum, b) => sum + (b.amountPaidINR || 0),
+      0
+    );
+    const totalDue = patientBills.reduce(
+      (sum, b) => sum + (b.dueAmountINR || 0),
+      0
+    );
 
     return {
       patient: {
@@ -160,6 +294,7 @@ async function fetchScopedPatientContext(patientIds = []) {
   });
 
   return {
+    validIds,
     scopedPatients: patients.map((p) => ({
       _id: p._id.toString(),
       fullName: p.fullName,
@@ -172,6 +307,205 @@ async function fetchScopedPatientContext(patientIds = []) {
       records: patientBundles,
     },
   };
+}
+
+function coerceFilterValue(spec, field, rawValue) {
+  if (spec.numericFields.has(field)) {
+    const num = Number(rawValue);
+    return Number.isFinite(num) ? num : null;
+  }
+  if (spec.booleanFields.has(field)) {
+    const lower = String(rawValue).trim().toLowerCase();
+    if (lower === 'true') return true;
+    if (lower === 'false') return false;
+    return null;
+  }
+  if (spec.dateFields.has(field)) {
+    const parsed = new Date(rawValue);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  return String(rawValue ?? '').trim();
+}
+
+/**
+ * Execute an AI-generated queryPlan safely, strictly read-only,
+ * with allowlisted models/fields/operators and @mentioned patient scope enforcement.
+ */
+async function executeSafeQueryPlan({ queryPlan, validIds }) {
+  const modelName = queryPlan?.model || 'None';
+  const spec = MODEL_REGISTRY[modelName];
+
+  if (!spec) {
+    return null;
+  }
+
+  const mongoFilter = {};
+
+  // When specific patients are @mentioned, strictly scope patient-related queries to them.
+  // When none are @mentioned, allow safe read-only clinic-wide lookup (capped at limit <= 25).
+  if (spec.requiresPatientScope && spec.patientScopeField && validIds.length > 0) {
+    mongoFilter[spec.patientScopeField] = {
+      $in: validIds.map((id) => new mongoose.Types.ObjectId(id)),
+    };
+  }
+
+  const filters = Array.isArray(queryPlan?.filters) ? queryPlan.filters : [];
+  for (const item of filters) {
+    const field = String(item?.field ?? '').trim();
+    const operator = String(item?.operator ?? '').trim();
+    if (!spec.allowedFields.has(field)) continue;
+
+    if (operator === 'contains') {
+      const safe = escapeRegex(String(item?.value ?? '').trim());
+      if (safe) {
+        mongoFilter[field] = { $regex: safe, $options: 'i' };
+      }
+      continue;
+    }
+
+    const coerced = coerceFilterValue(spec, field, item?.value);
+    if (coerced === null || coerced === '') continue;
+
+    const opMap = {
+      eq: '$eq',
+      ne: '$ne',
+      gt: '$gt',
+      gte: '$gte',
+      lt: '$lt',
+      lte: '$lte',
+    };
+    const mongoOp = opMap[operator];
+    if (!mongoOp) continue;
+
+    if (
+      mongoFilter[field] &&
+      typeof mongoFilter[field] === 'object' &&
+      !Array.isArray(mongoFilter[field])
+    ) {
+      mongoFilter[field][mongoOp] = coerced;
+    } else if (mongoOp === '$eq') {
+      mongoFilter[field] = coerced;
+    } else {
+      mongoFilter[field] = { [mongoOp]: coerced };
+    }
+  }
+
+  const rawLimit = Number(queryPlan?.limit);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.min(Math.max(1, Math.trunc(rawLimit)), AI_LIMITS.maxQueryPlanLimit)
+    : 10;
+
+  let query = spec.Model.find(mongoFilter)
+    .select(spec.select)
+    .sort({ createdAt: -1 })
+    .limit(limit);
+
+  const requestedPopulate = Array.isArray(queryPlan?.populate)
+    ? queryPlan.populate
+    : [];
+  for (const rel of requestedPopulate) {
+    const selectCols = spec.populateFields[rel];
+    if (selectCols) {
+      query = query.populate(rel, selectCols);
+    }
+  }
+
+  const records = await query.lean();
+  return {
+    model: modelName,
+    blocked: false,
+    count: records.length,
+    records,
+  };
+}
+
+function formatQueryResultsSummary(baseReply, queryResults) {
+  if (!queryResults) return baseReply;
+  if (queryResults.blocked) return queryResults.message;
+
+  const { model, records } = queryResults;
+  if (!records || records.length === 0) {
+    return `${baseReply}\n\nNo matching ${model} records were found in the current scope.`;
+  }
+
+  const lines = records.slice(0, 10).map((rec, idx) => {
+    if (model === 'Bill') {
+      const name = rec.patientId?.fullName || '';
+      return `${idx + 1}. ${rec.invoiceNumber}${
+        name ? ` (${name})` : ''
+      } — Total ₹${rec.grandTotal ?? 0}, Paid ₹${rec.amountPaid ?? 0}, Due ₹${
+        rec.dueAmount ?? 0
+      } [${rec.paymentStatus}]`;
+    }
+    if (model === 'Appointment') {
+      const dateStr = rec.appointmentDate
+        ? new Date(rec.appointmentDate).toISOString().slice(0, 10)
+        : '';
+      const docName = rec.doctorId?.name || 'Doctor';
+      return `${idx + 1}. Token #${rec.tokenNumber ?? '—'} • ${dateStr} ${
+        rec.timeSlot || ''
+      } • ${docName} [${rec.status}]${
+        rec.chiefComplaint ? ` — ${rec.chiefComplaint}` : ''
+      }`;
+    }
+    if (model === 'Doctor') {
+      return `${idx + 1}. ${rec.name} (${rec.specialization}) — ₹${
+        rec.consultationFee ?? 0
+      } • ${rec.isAvailableToday ? 'Available today' : 'Not available today'}`;
+    }
+    if (model === 'VisitRecord') {
+      const docName = rec.doctorId?.name || 'Doctor';
+      const rxCount = Array.isArray(rec.prescriptions)
+        ? rec.prescriptions.length
+        : 0;
+      return `${idx + 1}. ${docName}${
+        rec.diagnosis ? ` — Diagnosis: ${rec.diagnosis}` : ''
+      }${rxCount ? ` (${rxCount} Rx item${rxCount === 1 ? '' : 's'})` : ''}`;
+    }
+    if (model === 'Patient') {
+      return `${idx + 1}. ${rec.fullName} (${rec.uhid}) — ${rec.relation}, ${
+        rec.age
+      }${rec.gender?.[0] || ''}, ${rec.phone}`;
+    }
+    return `${idx + 1}. Record`;
+  });
+
+  return `${baseReply}\n\n${lines.join('\n')}`;
+}
+
+function parseRouterResponse(rawText) {
+  const cleaned = String(rawText || '')
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+
+  try {
+    const parsed = JSON.parse(cleaned);
+    return {
+      requiresDbQuery: Boolean(parsed?.requiresDbQuery),
+      reply: String(parsed?.reply || '').trim() || rawText,
+      intent: parsed?.intent || 'GENERAL_CHAT',
+      queryPlan: parsed?.queryPlan || {
+        model: 'None',
+        filters: [],
+        populate: [],
+        limit: 10,
+      },
+      suggestedPrompts: Array.isArray(parsed?.suggestedPrompts)
+        ? parsed.suggestedPrompts.map((s) => String(s)).filter(Boolean).slice(0, 4)
+        : [],
+    };
+  } catch {
+    return {
+      requiresDbQuery: false,
+      reply: rawText,
+      intent: 'GENERAL_CHAT',
+      queryPlan: { model: 'None', filters: [], populate: [], limit: 10 },
+      suggestedPrompts: [],
+    };
+  }
 }
 
 function shouldFallback(status, message = '') {
@@ -191,23 +525,27 @@ async function callGeminiWithFallback({ client, systemInstruction, contents }) {
   const models = getModelChain();
   const attempts = [];
 
-  for (const model of models) {
+  for (let i = 0; i < models.length; i += 1) {
+    const model = models[i];
+    const startedAt = Date.now();
+    console.info(`[AI] Trying model "${model}" (${i + 1}/${models.length})`);
+
     try {
-      // Gemma models may not accept systemInstruction in config; prepend cleanly when needed
+      // Gemma models may not accept systemInstruction or responseJsonSchema in config
       const isGemma = model.toLowerCase().startsWith('gemma');
       const requestContents = isGemma
         ? [
             {
               role: 'user',
-              parts: [{ text: `${systemInstruction}\n\nUser request follows.` }],
+              parts: [
+                {
+                  text: `${systemInstruction}\n\nRespond ONLY with valid JSON matching the schema.\n\nUser request follows.`,
+                },
+              ],
             },
             {
               role: 'model',
-              parts: [
-                {
-                  text: 'Understood. I will follow these read-only instructions.',
-                },
-              ],
+              parts: [{ text: '{"status":"ready"}' }],
             },
             ...contents,
           ]
@@ -217,6 +555,8 @@ async function callGeminiWithFallback({ client, systemInstruction, contents }) {
         ? { ...AI_GENERATION_CONFIG }
         : {
             systemInstruction,
+            responseMimeType: 'application/json',
+            responseJsonSchema: chatRouterSchema,
             ...AI_GENERATION_CONFIG,
           };
 
@@ -227,31 +567,57 @@ async function callGeminiWithFallback({ client, systemInstruction, contents }) {
       });
 
       const replyText = String(response?.text ?? '').trim();
+      const elapsedMs = Date.now() - startedAt;
 
       if (!replyText) {
+        console.warn(
+          `[AI] FAILED model "${model}" in ${elapsedMs}ms (Empty response text) — falling back`
+        );
         attempts.push({ model, status: 200, error: 'Empty response text' });
         continue;
       }
 
+      console.info(
+        `[AI] SUCCESS model "${model}" in ${elapsedMs}ms (fallbacks: ${attempts.length})`
+      );
+
       return {
-        reply: replyText,
+        rawText: replyText,
+        router: parseRouterResponse(replyText),
         modelUsed: model,
         fallbackAttempts: attempts.length,
       };
     } catch (err) {
+      const elapsedMs = Date.now() - startedAt;
       const status = Number(err?.status ?? err?.statusCode ?? 0);
       const errMessage = err?.message || 'SDK error';
       attempts.push({ model, status, error: errMessage });
 
       if (shouldFallback(status, errMessage)) {
+        console.warn(
+          `[AI] FAILED model "${model}" in ${elapsedMs}ms (status: ${
+            status || 'N/A'
+          }, error: ${errMessage}) — falling back`
+        );
         continue;
       }
 
+      console.error(
+        `[AI] FATAL failure on model "${model}" in ${elapsedMs}ms (status: ${
+          status || 'N/A'
+        }, error: ${errMessage})`
+      );
       const fatalError = new Error(errMessage);
       fatalError.statusCode = status || 500;
       throw fatalError;
     }
   }
+
+  console.error(
+    `[AI] ALL MODELS FAILED (${attempts.length} attempts): ${attempts
+      .map((a) => `${a.model}:${a.status || 'err'}`)
+      .join(', ')}`
+  );
 
   const err = new Error(
     `All configured free-tier Gemini models failed or are rate-limited. Tried: ${attempts
@@ -264,7 +630,7 @@ async function callGeminiWithFallback({ client, systemInstruction, contents }) {
 
 /**
  * POST /api/ai/chat
- * Protected, strictly read-only Gemini assistant scoped to @mentioned patients.
+ * Protected, strictly read-only Gemini assistant using chatRouterSchema.
  */
 export async function chatWithAssistant(req, res, next) {
   try {
@@ -290,7 +656,7 @@ export async function chatWithAssistant(req, res, next) {
       ? req.body.patientIds
       : [];
 
-    const { scopedPatients, contextSummary } =
+    const { validIds, scopedPatients, contextSummary } =
       await fetchScopedPatientContext(patientIds);
 
     const rawHistory = Array.isArray(req.body?.history)
@@ -301,7 +667,9 @@ export async function chatWithAssistant(req, res, next) {
       .filter((turn) => turn && typeof turn.text === 'string' && turn.text.trim())
       .map((turn) => ({
         role: turn.role === 'model' ? 'model' : 'user',
-        parts: [{ text: turn.text.trim().slice(0, AI_LIMITS.maxMessageLength) }],
+        parts: [
+          { text: turn.text.trim().slice(0, AI_LIMITS.maxMessageLength) },
+        ],
       }));
 
     contents.push({
@@ -316,8 +684,24 @@ export async function chatWithAssistant(req, res, next) {
       contents,
     });
 
+    const { router } = result;
+    let queryResults = null;
+    let finalReply = router.reply;
+
+    if (router.requiresDbQuery && router.queryPlan?.model !== 'None') {
+      queryResults = await executeSafeQueryPlan({
+        queryPlan: router.queryPlan,
+        validIds,
+      });
+      finalReply = formatQueryResultsSummary(router.reply, queryResults);
+    }
+
     return res.json({
-      reply: result.reply,
+      reply: finalReply,
+      intent: router.intent,
+      queryPlan: router.queryPlan,
+      queryResults,
+      suggestedPrompts: router.suggestedPrompts,
       modelUsed: result.modelUsed,
       fallbackAttempts: result.fallbackAttempts,
       scopedPatients,

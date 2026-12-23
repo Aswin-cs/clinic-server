@@ -7,6 +7,7 @@ export const AI_LIMITS = {
   maxRecordsPerModel: 50,
   maxHistoryTurns: 10,
   maxMessageLength: 2000,
+  maxQueryPlanLimit: 25,
 };
 
 export const AI_GENERATION_CONFIG = {
@@ -32,6 +33,87 @@ export const DEFAULT_FREE_TIER_MODELS = [
   'gemma-3-27b-it',
 ];
 
+export const chatRouterSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'requiresDbQuery',
+    'reply',
+    'intent',
+    'queryPlan',
+    'suggestedPrompts',
+  ],
+  properties: {
+    requiresDbQuery: {
+      type: 'boolean',
+      description:
+        'true if the user asks to fetch/search/list clinic DB records (patients, bills, dues, appointments, doctors, visits). false for general chat or write requests.',
+    },
+    reply: {
+      type: 'string',
+      description:
+        'If requiresDbQuery is false, the final polite answer. If true, a short status line like "Here are the patients with pending dues."',
+    },
+    intent: {
+      type: 'string',
+      enum: [
+        'GENERAL_CHAT',
+        'DB_QUERY',
+        'WRITE_ACTION_BLOCKED',
+        'EMERGENCY_ALERT',
+      ],
+    },
+    queryPlan: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['model', 'filters', 'populate', 'limit'],
+      properties: {
+        model: {
+          type: 'string',
+          enum: [
+            'None',
+            'Bill',
+            'Appointment',
+            'Patient',
+            'Doctor',
+            'VisitRecord',
+          ],
+        },
+        filters: {
+          type: 'array',
+          description: 'Safe flat filter conditions to AND together.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['field', 'operator', 'value'],
+            properties: {
+              field: { type: 'string' },
+              operator: {
+                type: 'string',
+                enum: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains'],
+              },
+              value: { type: 'string' },
+            },
+          },
+        },
+        populate: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Allowed relation names like "patientId" or "doctorId".',
+        },
+        limit: {
+          type: 'number',
+          description: 'Max records to return (1 to 25).',
+        },
+      },
+    },
+    suggestedPrompts: {
+      type: 'array',
+      items: { type: 'string' },
+    },
+  },
+};
+
 export const getGeminiApiKey = () => process.env.GEMINI_API_KEY?.trim() || '';
 
 export const createGeminiClient = () => {
@@ -50,21 +132,29 @@ export const getModelChain = () => {
 
 export function buildSystemInstruction(contextSummary) {
   const baseRules = [
-    'You are CarePlus Clinic Desk Assistant, a strictly READ-ONLY AI helper for authorized clinic staff.',
+    'You are CarePlus Clinic Desk Assistant, a strictly READ-ONLY AI router and helper for authorized clinic staff.',
     'STRICT SECURITY & READ-ONLY RULES:',
-    '1. You can ONLY read the patient data explicitly provided in the JSON context below.',
-    '2. You CANNOT create, edit, update, book, cancel, settle, or delete any database records. If asked to modify data, politely explain you are read-only and direct staff to /booking, /queue, or /patients.',
-    '3. You DO NOT have access to any other patients, appointments, bills, or doctors outside the provided JSON context. Never fabricate or speculate about records that are not present.',
-    '4. Format currency in Indian Rupees (INR / ₹). Keep answers clear, concise, well-structured, and helpful for front-desk staff and doctors.',
+    '1. You can read the @mentioned patient JSON context (when attached) OR emit a safe read-only queryPlan to query Bill, Appointment, Patient, Doctor, or VisitRecord.',
+    '2. You CANNOT create, edit, update, book, cancel, settle, or delete any database records. If the user asks to modify data, set intent="WRITE_ACTION_BLOCKED", requiresDbQuery=false, queryPlan.model="None", and politely direct them to /booking, /queue, or /patients.',
+    '3. If the user describes a medical emergency (chest pain, severe bleeding, unconsciousness, difficulty breathing), set intent="EMERGENCY_ALERT", requiresDbQuery=false, and advise immediate clinical escalation.',
+    '4. Never fabricate or speculate about records that are not present in the context or query results.',
+    '5. Format currency in Indian Rupees (INR / ₹).',
+    '6. Always respond with valid JSON matching the required response schema (requiresDbQuery, reply, intent, queryPlan, suggestedPrompts).',
+    '7. Set suggestedPrompts to 2-3 short, helpful follow-up questions the staff member might ask next.',
   ];
 
   if (!contextSummary) {
     return [
       ...baseRules,
       '',
-      'CURRENT DATA CONTEXT: NONE.',
-      'No patients were @mentioned in this message. You have zero database records attached for this turn.',
-      'If the user asks about a specific patient, appointment, bill, or doctor, ask them to type "@" in the input box to search and attach the patient first.',
+      'CURRENT DATA CONTEXT: NO SPECIFIC PATIENT @MENTIONED.',
+      'If the user asks to check/list/search bills, pending dues, appointments, patients, doctors, or visit records, set requiresDbQuery=true, intent="DB_QUERY", and return a safe read-only queryPlan (limit 1 to 25).',
+      'Examples:',
+      '- Pending dues / unpaid bills -> model="Bill", filters=[{ field: "dueAmount", operator: "gt", value: "0" }], populate=["patientId","appointmentId"], limit=20',
+      '- Available doctors -> model="Doctor", filters=[{ field: "isAvailableToday", operator: "eq", value: "true" }], populate=[], limit=20',
+      '- Appointments -> model="Appointment", filters=[], populate=["patientId","doctorId"], limit=20',
+      '- Patients -> model="Patient", filters=[], populate=[], limit=20',
+      'Do NOT tell the user they must @mention a patient first when a read-only queryPlan can answer their question.',
     ].join('\n');
   }
 
@@ -73,5 +163,7 @@ export function buildSystemInstruction(contextSummary) {
     '',
     'CURRENT SCOPED READ-ONLY DATABASE CONTEXT (JSON):',
     JSON.stringify(contextSummary),
+    '',
+    'NOTE: The @mentioned patient context above is already loaded. If you can answer directly from it, set requiresDbQuery=false, intent="DB_QUERY", queryPlan.model="None", and put the complete answer in reply. Only set requiresDbQuery=true if the user specifically needs a filtered query (for example VisitRecord prescriptions/vitals or filtered Bill/Appointment rows).',
   ].join('\n');
 }
