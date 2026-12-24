@@ -81,6 +81,8 @@ const MODEL_REGISTRY = {
       'fullName',
       'phone',
       'relation',
+      'chronicConditions',
+      'allergies',
       'age',
       'gender',
       'bloodGroup',
@@ -195,10 +197,10 @@ async function fetchScopedPatientContext(patientIds = []) {
   const doctors =
     doctorObjectIds.length > 0
       ? await Doctor.find({ _id: { $in: doctorObjectIds } })
-          .select(
-            'name specialization consultationFee availableDays slotDurationMins isAvailableToday'
-          )
-          .lean()
+        .select(
+          'name specialization consultationFee availableDays slotDurationMins isAvailableToday'
+        )
+        .lean()
       : [];
 
   const doctorMap = new Map(doctors.map((d) => [d._id.toString(), d]));
@@ -221,13 +223,13 @@ async function fetchScopedPatientContext(patientIds = []) {
           chiefComplaint: a.chiefComplaint || '',
           doctor: doc
             ? {
-                name: doc.name,
-                specialization: doc.specialization,
-                consultationFeeINR: doc.consultationFee,
-                availableDays: doc.availableDays,
-                slotDurationMins: doc.slotDurationMins,
-                isAvailableToday: doc.isAvailableToday,
-              }
+              name: doc.name,
+              specialization: doc.specialization,
+              consultationFeeINR: doc.consultationFee,
+              availableDays: doc.availableDays,
+              slotDurationMins: doc.slotDurationMins,
+              isAvailableToday: doc.isAvailableToday,
+            }
             : null,
         };
       });
@@ -353,7 +355,12 @@ async function executeSafeQueryPlan({ queryPlan, validIds }) {
   for (const item of filters) {
     const field = String(item?.field ?? '').trim();
     const operator = String(item?.operator ?? '').trim();
-    if (!spec.allowedFields.has(field)) continue;
+    if (!spec.allowedFields.has(field)) {
+      console.warn(
+        `[AI DB] Dropped unapproved filter field "${field}" on model "${modelName}"`
+      );
+      continue;
+    }
 
     if (operator === 'contains') {
       const safe = escapeRegex(String(item?.value ?? '').trim());
@@ -403,14 +410,35 @@ async function executeSafeQueryPlan({ queryPlan, validIds }) {
   const requestedPopulate = Array.isArray(queryPlan?.populate)
     ? queryPlan.populate
     : [];
+  const appliedPopulate = [];
   for (const rel of requestedPopulate) {
     const selectCols = spec.populateFields[rel];
     if (selectCols) {
       query = query.populate(rel, selectCols);
+      appliedPopulate.push(rel);
     }
   }
 
+  const dbStartedAt = Date.now();
+  console.info(
+    `[AI DB] Executing read-only query:\n${JSON.stringify(
+      {
+        model: modelName,
+        filter: mongoFilter,
+        populate: appliedPopulate,
+        limit,
+        patientScoped: Boolean(spec.requiresPatientScope && validIds.length > 0),
+      },
+      null,
+      2
+    )}`
+  );
+
   const records = await query.lean();
+  console.info(
+    `[AI DB] Completed ${modelName}: ${records.length} record(s) in ${Date.now() - dbStartedAt
+    }ms`
+  );
   return {
     model: modelName,
     blocked: false,
@@ -431,41 +459,44 @@ function formatQueryResultsSummary(baseReply, queryResults) {
   const lines = records.slice(0, 10).map((rec, idx) => {
     if (model === 'Bill') {
       const name = rec.patientId?.fullName || '';
-      return `${idx + 1}. ${rec.invoiceNumber}${
-        name ? ` (${name})` : ''
-      } — Total ₹${rec.grandTotal ?? 0}, Paid ₹${rec.amountPaid ?? 0}, Due ₹${
-        rec.dueAmount ?? 0
-      } [${rec.paymentStatus}]`;
+      return `${idx + 1}. ${rec.invoiceNumber}${name ? ` (${name})` : ''
+        } — Total ₹${rec.grandTotal ?? 0}, Paid ₹${rec.amountPaid ?? 0}, Due ₹${rec.dueAmount ?? 0
+        } [${rec.paymentStatus}]`;
     }
     if (model === 'Appointment') {
       const dateStr = rec.appointmentDate
         ? new Date(rec.appointmentDate).toISOString().slice(0, 10)
         : '';
       const docName = rec.doctorId?.name || 'Doctor';
-      return `${idx + 1}. Token #${rec.tokenNumber ?? '—'} • ${dateStr} ${
-        rec.timeSlot || ''
-      } • ${docName} [${rec.status}]${
-        rec.chiefComplaint ? ` — ${rec.chiefComplaint}` : ''
-      }`;
+      return `${idx + 1}. Token #${rec.tokenNumber ?? '—'} • ${dateStr} ${rec.timeSlot || ''
+        } • ${docName} [${rec.status}]${rec.chiefComplaint ? ` — ${rec.chiefComplaint}` : ''
+        }`;
     }
     if (model === 'Doctor') {
-      return `${idx + 1}. ${rec.name} (${rec.specialization}) — ₹${
-        rec.consultationFee ?? 0
-      } • ${rec.isAvailableToday ? 'Available today' : 'Not available today'}`;
+      return `${idx + 1}. ${rec.name} (${rec.specialization}) — ₹${rec.consultationFee ?? 0
+        } • ${rec.isAvailableToday ? 'Available today' : 'Not available today'}`;
     }
     if (model === 'VisitRecord') {
       const docName = rec.doctorId?.name || 'Doctor';
       const rxCount = Array.isArray(rec.prescriptions)
         ? rec.prescriptions.length
         : 0;
-      return `${idx + 1}. ${docName}${
-        rec.diagnosis ? ` — Diagnosis: ${rec.diagnosis}` : ''
-      }${rxCount ? ` (${rxCount} Rx item${rxCount === 1 ? '' : 's'})` : ''}`;
+      return `${idx + 1}. ${docName}${rec.diagnosis ? ` — Diagnosis: ${rec.diagnosis}` : ''
+        }${rxCount ? ` (${rxCount} Rx item${rxCount === 1 ? '' : 's'})` : ''}`;
     }
     if (model === 'Patient') {
-      return `${idx + 1}. ${rec.fullName} (${rec.uhid}) — ${rec.relation}, ${
-        rec.age
-      }${rec.gender?.[0] || ''}, ${rec.phone}`;
+      const extras = [];
+      if (rec.bloodGroup) extras.push(`Blood: ${rec.bloodGroup}`);
+      if (Array.isArray(rec.chronicConditions) && rec.chronicConditions.length > 0) {
+        extras.push(`Conditions: ${rec.chronicConditions.join(', ')}`);
+      }
+      if (Array.isArray(rec.allergies) && rec.allergies.length > 0) {
+        extras.push(`Allergies: ${rec.allergies.join(', ')}`);
+      }
+      return `${idx + 1}. ${rec.fullName} (${rec.uhid}) — ${rec.relation}, ${rec.age
+        }${rec.gender?.[0] || ''}, ${rec.phone}${
+          extras.length ? ` • ${extras.join(' | ')}` : ''
+        }`;
     }
     return `${idx + 1}. Record`;
   });
@@ -535,30 +566,30 @@ async function callGeminiWithFallback({ client, systemInstruction, contents }) {
       const isGemma = model.toLowerCase().startsWith('gemma');
       const requestContents = isGemma
         ? [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `${systemInstruction}\n\nRespond ONLY with valid JSON matching the schema.\n\nUser request follows.`,
-                },
-              ],
-            },
-            {
-              role: 'model',
-              parts: [{ text: '{"status":"ready"}' }],
-            },
-            ...contents,
-          ]
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `${systemInstruction}\n\nRespond ONLY with valid JSON matching the schema.\n\nUser request follows.`,
+              },
+            ],
+          },
+          {
+            role: 'model',
+            parts: [{ text: '{"status":"ready"}' }],
+          },
+          ...contents,
+        ]
         : contents;
 
       const config = isGemma
         ? { ...AI_GENERATION_CONFIG }
         : {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseJsonSchema: chatRouterSchema,
-            ...AI_GENERATION_CONFIG,
-          };
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseJsonSchema: chatRouterSchema,
+          ...AI_GENERATION_CONFIG,
+        };
 
       const response = await client.models.generateContent({
         model,
@@ -595,16 +626,14 @@ async function callGeminiWithFallback({ client, systemInstruction, contents }) {
 
       if (shouldFallback(status, errMessage)) {
         console.warn(
-          `[AI] FAILED model "${model}" in ${elapsedMs}ms (status: ${
-            status || 'N/A'
+          `[AI] FAILED model "${model}" in ${elapsedMs}ms (status: ${status || 'N/A'
           }, error: ${errMessage}) — falling back`
         );
         continue;
       }
 
       console.error(
-        `[AI] FATAL failure on model "${model}" in ${elapsedMs}ms (status: ${
-          status || 'N/A'
+        `[AI] FATAL failure on model "${model}" in ${elapsedMs}ms (status: ${status || 'N/A'
         }, error: ${errMessage})`
       );
       const fatalError = new Error(errMessage);
@@ -685,6 +714,12 @@ export async function chatWithAssistant(req, res, next) {
     });
 
     const { router } = result;
+    console.info(
+      `[AI Router] intent=${router.intent} requiresDbQuery=${router.requiresDbQuery} queryPlan=${JSON.stringify(
+        router.queryPlan
+      )}`
+    );
+
     let queryResults = null;
     let finalReply = router.reply;
 
@@ -694,6 +729,8 @@ export async function chatWithAssistant(req, res, next) {
         validIds,
       });
       finalReply = formatQueryResultsSummary(router.reply, queryResults);
+    } else {
+      console.info('[AI DB] Skipped (no DB query required)');
     }
 
     return res.json({

@@ -87,7 +87,11 @@ export const chatRouterSchema = {
             additionalProperties: false,
             required: ['field', 'operator', 'value'],
             properties: {
-              field: { type: 'string' },
+              field: {
+                type: 'string',
+                description:
+                  'Exact allowed schema field name for the selected model (e.g., Patient: fullName, phone, uhid, relation, age, gender, bloodGroup, allergies, chronicConditions, isActive; Bill: invoiceNumber, paymentStatus, paymentMethod, dueAmount, grandTotal, amountPaid, subTotal, discount, createdAt; Appointment: status, bookingType, appointmentDate, timeSlot, tokenNumber, chiefComplaint, createdAt; Doctor: name, specialization, consultationFee, isAvailableToday, slotDurationMins; VisitRecord: diagnosis, clinicalNotes, followUpDate, createdAt).',
+              },
               operator: {
                 type: 'string',
                 enum: ['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains'],
@@ -151,9 +155,12 @@ export function buildSystemInstruction(contextSummary) {
       'If the user asks to check/list/search bills, pending dues, appointments, patients, doctors, or visit records, set requiresDbQuery=true, intent="DB_QUERY", and return a safe read-only queryPlan (limit 1 to 25).',
       'Examples:',
       '- Pending dues / unpaid bills -> model="Bill", filters=[{ field: "dueAmount", operator: "gt", value: "0" }], populate=["patientId","appointmentId"], limit=20',
+      '- Diabetic / diabetes patients -> model="Patient", filters=[{ field: "chronicConditions", operator: "contains", value: "diabet" }], populate=[], limit=20',
+      '- Patients with allergy (e.g. penicillin) -> model="Patient", filters=[{ field: "allergies", operator: "contains", value: "penicillin" }], populate=[], limit=20',
       '- Available doctors -> model="Doctor", filters=[{ field: "isAvailableToday", operator: "eq", value: "true" }], populate=[], limit=20',
       '- Appointments -> model="Appointment", filters=[], populate=["patientId","doctorId"], limit=20',
-      '- Patients -> model="Patient", filters=[], populate=[], limit=20',
+      '- All patients -> model="Patient", filters=[], populate=[], limit=20',
+      'Use operator="contains" with short stem substrings (e.g., "diabet" for diabetes/diabetic) for text or string-array fields like chronicConditions, allergies, diagnosis, chiefComplaint, specialization, or name.',
       'Do NOT tell the user they must @mention a patient first when a read-only queryPlan can answer their question.',
     ].join('\n');
   }
