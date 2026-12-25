@@ -5,6 +5,7 @@ import Patient from '../models/Patient.js';
 import Appointment from '../models/Appointment.js';
 import VisitRecord from '../models/VisitRecord.js';
 import Bill from '../models/Bill.js';
+import Medicine from '../models/Medicine.js';
 import OtpSession from '../models/OtpSession.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
 import {
@@ -273,6 +274,59 @@ router.patch(
 );
 
 // ---------------------------------------------------------------------------
+// Medicines Catalog (Read-Only Search)
+// ---------------------------------------------------------------------------
+
+// GET /api/clinic/medicines
+router.get('/medicines', async (req, res, next) => {
+  try {
+    const filter = { isActive: true };
+    if (req.query.category) {
+      filter.category = String(req.query.category).trim();
+    }
+    if (req.query.inStockOnly === 'true') {
+      filter.stockQuantity = { $gt: 0 };
+    }
+    if (req.query.search) {
+      const safePattern = escapeRegex(String(req.query.search).trim());
+      if (safePattern) {
+        filter.$or = [
+          { name: { $regex: safePattern, $options: 'i' } },
+          { genericName: { $regex: safePattern, $options: 'i' } },
+          { brandName: { $regex: safePattern, $options: 'i' } },
+          { medicineCode: { $regex: safePattern, $options: 'i' } },
+          { category: { $regex: safePattern, $options: 'i' } },
+        ];
+      }
+    }
+
+    const rawPage = Number.parseInt(String(req.query.page ?? '1'), 10);
+    const rawLimit = Number.parseInt(String(req.query.limit ?? '20'), 10);
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 20;
+    const skip = (page - 1) * limit;
+
+    const [medicines, total] = await Promise.all([
+      Medicine.find(filter).sort({ name: 1 }).skip(skip).limit(limit).lean(),
+      Medicine.countDocuments(filter),
+    ]);
+
+    res.json({
+      medicines,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Visit Records & Bills (INR ₹)
 // ---------------------------------------------------------------------------
 
@@ -281,12 +335,141 @@ router.get('/visits/:appointmentId', protect, async (req, res, next) => {
   try {
     const visit = await VisitRecord.findOne({ appointmentId: req.params.appointmentId })
       .populate('patientId', 'uhid fullName age gender bloodGroup allergies chronicConditions')
-      .populate('doctorId', 'name specialization');
+      .populate('doctorId', 'name specialization consultationFee')
+      .populate(
+        'prescriptions.medicineId',
+        'medicineCode name genericName strength dosageForm unit unitPrice stockQuantity'
+      );
     res.json({ visit });
   } catch (err) {
     next(err);
   }
 });
+
+// POST /api/clinic/visits (create or update VisitRecord including prescriptions)
+router.post(
+  '/visits',
+  protect,
+  authorize('ADMIN', 'DOCTOR', 'RECEPTIONIST'),
+  async (req, res, next) => {
+    try {
+      const {
+        appointmentId,
+        encounterType,
+        vitals,
+        soap,
+        diagnosis,
+        diagnoses,
+        clinicalNotes,
+        prescriptions,
+        labOrders,
+        procedures,
+        referral,
+        followUpDate,
+        followUpNotes,
+        isSigned,
+      } = req.body ?? {};
+
+      if (!appointmentId) {
+        return res.status(400).json({ message: 'appointmentId is required' });
+      }
+
+      const appointment = await Appointment.findById(appointmentId);
+      if (!appointment) {
+        return res.status(404).json({ message: 'Appointment not found' });
+      }
+
+      let visit = await VisitRecord.findOne({ appointmentId });
+      const isNew = !visit;
+
+      const normalizedPrescriptions = Array.isArray(prescriptions)
+        ? prescriptions
+            .filter((item) => item && String(item.medicineName || '').trim())
+            .map((item) => ({
+              medicineId: item.medicineId || undefined,
+              medicineName: String(item.medicineName).trim(),
+              dosage: String(item.dosage || 'As directed').trim(),
+              frequency: String(item.frequency || '').trim(),
+              route: item.route || 'Oral',
+              timing: item.timing || 'After Food',
+              duration: String(item.duration || '5 days').trim(),
+              quantity:
+                item.quantity !== undefined && Number(item.quantity) >= 1
+                  ? Math.trunc(Number(item.quantity))
+                  : 1,
+              instructions: String(item.instructions || '').trim(),
+            }))
+        : undefined;
+
+      if (isNew) {
+        visit = new VisitRecord({
+          appointmentId,
+          patientId: appointment.patientId,
+          doctorId: appointment.doctorId,
+          encounterType: encounterType || 'In-Person',
+          vitals: vitals || {},
+          soap: soap || {},
+          diagnosis: String(diagnosis || '').trim(),
+          diagnoses: Array.isArray(diagnoses) ? diagnoses : [],
+          clinicalNotes: String(clinicalNotes || '').trim(),
+          prescriptions: normalizedPrescriptions || [],
+          labOrders: Array.isArray(labOrders) ? labOrders : [],
+          procedures: Array.isArray(procedures) ? procedures : [],
+          referral: referral || {},
+          followUpDate: followUpDate ? new Date(followUpDate) : undefined,
+          followUpNotes: String(followUpNotes || '').trim(),
+          isSigned: Boolean(isSigned),
+          signedBy: isSigned ? req.staff?._id : undefined,
+        });
+      } else {
+        if (encounterType) visit.encounterType = encounterType;
+        if (vitals && typeof vitals === 'object') {
+          visit.vitals = { ...(visit.vitals?.toObject?.() || visit.vitals || {}), ...vitals };
+        }
+        if (soap && typeof soap === 'object') {
+          visit.soap = { ...(visit.soap?.toObject?.() || visit.soap || {}), ...soap };
+        }
+        if (diagnosis !== undefined) visit.diagnosis = String(diagnosis || '').trim();
+        if (Array.isArray(diagnoses)) visit.diagnoses = diagnoses;
+        if (clinicalNotes !== undefined) {
+          visit.clinicalNotes = String(clinicalNotes || '').trim();
+        }
+        if (normalizedPrescriptions !== undefined) {
+          visit.prescriptions = normalizedPrescriptions;
+        }
+        if (Array.isArray(labOrders)) visit.labOrders = labOrders;
+        if (Array.isArray(procedures)) visit.procedures = procedures;
+        if (referral && typeof referral === 'object') visit.referral = referral;
+        if (followUpDate !== undefined) {
+          visit.followUpDate = followUpDate ? new Date(followUpDate) : undefined;
+        }
+        if (followUpNotes !== undefined) {
+          visit.followUpNotes = String(followUpNotes || '').trim();
+        }
+        if (isSigned !== undefined) {
+          visit.isSigned = Boolean(isSigned);
+          if (isSigned && !visit.signedBy) {
+            visit.signedBy = req.staff?._id;
+          }
+        }
+      }
+
+      await visit.save();
+
+      const populated = await VisitRecord.findById(visit._id)
+        .populate('patientId', 'uhid fullName age gender bloodGroup allergies chronicConditions')
+        .populate('doctorId', 'name specialization consultationFee')
+        .populate(
+          'prescriptions.medicineId',
+          'medicineCode name genericName strength dosageForm unit unitPrice stockQuantity'
+        );
+
+      return res.status(isNew ? 201 : 200).json({ visit: populated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 // GET /api/clinic/bills
 router.get('/bills', protect, async (req, res, next) => {

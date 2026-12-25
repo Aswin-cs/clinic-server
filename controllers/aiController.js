@@ -4,6 +4,7 @@ import Appointment from '../models/Appointment.js';
 import Bill from '../models/Bill.js';
 import Doctor from '../models/Doctor.js';
 import VisitRecord from '../models/VisitRecord.js';
+import Medicine from '../models/Medicine.js';
 import { escapeRegex } from '../utils/validators.js';
 import {
   AI_GENERATION_CONFIG,
@@ -116,21 +117,73 @@ const MODEL_REGISTRY = {
     requiresPatientScope: true,
     patientScopeField: 'patientId',
     select:
-      'appointmentId patientId doctorId vitals diagnosis clinicalNotes prescriptions followUpDate createdAt',
+      'appointmentId patientId doctorId encounterType vitals soap diagnosis diagnoses clinicalNotes prescriptions labOrders procedures referral followUpDate followUpNotes isSigned signedAt createdAt',
     allowedFields: new Set([
+      'encounterType',
       'diagnosis',
       'clinicalNotes',
       'followUpDate',
+      'followUpNotes',
+      'isSigned',
       'createdAt',
+      'soap.subjective',
+      'soap.objective',
+      'soap.assessment',
+      'soap.plan',
+      'diagnoses.code',
+      'diagnoses.description',
+      'prescriptions.medicineName',
     ]),
     numericFields: new Set(),
-    booleanFields: new Set(),
+    booleanFields: new Set(['isSigned']),
     dateFields: new Set(['followUpDate', 'createdAt']),
     populateFields: {
       patientId: 'uhid fullName phone',
       doctorId: 'name specialization',
       appointmentId: 'appointmentDate timeSlot tokenNumber status',
+      'prescriptions.medicineId':
+        'medicineCode name genericName strength dosageForm unit unitPrice stockQuantity',
     },
+  },
+  Medicine: {
+    Model: Medicine,
+    requiresPatientScope: false,
+    patientScopeField: null,
+    select:
+      'medicineCode name genericName brandName category dosageForm strength unit manufacturer batchNumber expiryDate stockQuantity minimumStockThreshold unitPrice taxPercent requiresPrescription isControlledSubstance storageInstructions isActive',
+    allowedFields: new Set([
+      'medicineCode',
+      'name',
+      'genericName',
+      'brandName',
+      'category',
+      'dosageForm',
+      'strength',
+      'unit',
+      'manufacturer',
+      'batchNumber',
+      'expiryDate',
+      'stockQuantity',
+      'minimumStockThreshold',
+      'unitPrice',
+      'taxPercent',
+      'requiresPrescription',
+      'isControlledSubstance',
+      'isActive',
+    ]),
+    numericFields: new Set([
+      'stockQuantity',
+      'minimumStockThreshold',
+      'unitPrice',
+      'taxPercent',
+    ]),
+    booleanFields: new Set([
+      'requiresPrescription',
+      'isControlledSubstance',
+      'isActive',
+    ]),
+    dateFields: new Set(['expiryDate']),
+    populateFields: {},
   },
 };
 
@@ -162,7 +215,7 @@ async function fetchScopedPatientContext(patientIds = []) {
   const objectIds = validIds.map((id) => new mongoose.Types.ObjectId(id));
 
   // Strictly read-only queries (.find + .lean) scoped to mentioned patientIds
-  const [patients, appointments, bills] = await Promise.all([
+  const [patients, appointments, bills, visits] = await Promise.all([
     Patient.find({ _id: { $in: objectIds } })
       .select(
         'uhid fullName phone relation age gender bloodGroup allergies chronicConditions isActive createdAt'
@@ -178,6 +231,17 @@ async function fetchScopedPatientContext(patientIds = []) {
     Bill.find({ patientId: { $in: objectIds } })
       .select(
         'invoiceNumber appointmentId patientId items subTotal discount grandTotal amountPaid dueAmount paymentStatus paymentMethod paidAt createdAt'
+      )
+      .sort({ createdAt: -1 })
+      .limit(AI_LIMITS.maxRecordsPerModel)
+      .lean(),
+    VisitRecord.find({ patientId: { $in: objectIds } })
+      .select(
+        'appointmentId patientId doctorId encounterType vitals soap diagnosis diagnoses clinicalNotes prescriptions labOrders procedures referral followUpDate followUpNotes isSigned signedAt createdAt'
+      )
+      .populate(
+        'prescriptions.medicineId',
+        'medicineCode name genericName strength unit unitPrice'
       )
       .sort({ createdAt: -1 })
       .limit(AI_LIMITS.maxRecordsPerModel)
@@ -256,6 +320,38 @@ async function fetchScopedPatientContext(patientIds = []) {
         createdAt: b.createdAt ? new Date(b.createdAt).toISOString() : null,
       }));
 
+    const patientVisits = visits
+      .filter((v) => v.patientId?.toString() === pid)
+      .map((v) => ({
+        appointmentId: v.appointmentId?.toString(),
+        encounterType: v.encounterType,
+        vitals: v.vitals || {},
+        soap: v.soap || {},
+        diagnosis: v.diagnosis || '',
+        diagnoses: v.diagnoses || [],
+        clinicalNotes: v.clinicalNotes || '',
+        prescriptions: (v.prescriptions || []).map((rx) => ({
+          medicineName: rx.medicineName,
+          genericName: rx.medicineId?.genericName || '',
+          dosage: rx.dosage,
+          frequency: rx.frequency,
+          route: rx.route,
+          timing: rx.timing,
+          duration: rx.duration,
+          quantity: rx.quantity,
+          unitPriceINR: rx.medicineId?.unitPrice ?? null,
+          instructions: rx.instructions,
+        })),
+        labOrders: v.labOrders || [],
+        procedures: v.procedures || [],
+        referral: v.referral || {},
+        followUpDate: v.followUpDate
+          ? new Date(v.followUpDate).toISOString().slice(0, 10)
+          : null,
+        followUpNotes: v.followUpNotes || '',
+        isSigned: Boolean(v.isSigned),
+      }));
+
     const totalBilled = patientBills.reduce(
       (sum, b) => sum + (b.grandTotalINR || 0),
       0
@@ -285,12 +381,14 @@ async function fetchScopedPatientContext(patientIds = []) {
       },
       summary: {
         appointmentCount: patientAppointments.length,
+        visitRecordCount: patientVisits.length,
         billCount: patientBills.length,
         totalBilledINR: totalBilled,
         totalPaidINR: totalPaid,
         totalDueINR: totalDue,
       },
       appointments: patientAppointments,
+      visitRecords: patientVisits,
       bills: patientBills,
     };
   });
@@ -478,11 +576,25 @@ function formatQueryResultsSummary(baseReply, queryResults) {
     }
     if (model === 'VisitRecord') {
       const docName = rec.doctorId?.name || 'Doctor';
-      const rxCount = Array.isArray(rec.prescriptions)
-        ? rec.prescriptions.length
-        : 0;
-      return `${idx + 1}. ${docName}${rec.diagnosis ? ` — Diagnosis: ${rec.diagnosis}` : ''
-        }${rxCount ? ` (${rxCount} Rx item${rxCount === 1 ? '' : 's'})` : ''}`;
+      const rxNames = Array.isArray(rec.prescriptions)
+        ? rec.prescriptions.map((r) => r.medicineName).filter(Boolean)
+        : [];
+      const followUp = rec.followUpDate
+        ? ` • Follow-up: ${new Date(rec.followUpDate).toISOString().slice(0, 10)}`
+        : '';
+      return `${idx + 1}. ${docName} [${rec.encounterType || 'In-Person'}]${
+        rec.diagnosis ? ` — Diagnosis: ${rec.diagnosis}` : ''
+      }${rxNames.length ? ` • Rx: ${rxNames.join(', ')}` : ''}${followUp}`;
+    }
+    if (model === 'Medicine') {
+      const exp = rec.expiryDate
+        ? ` • Exp: ${new Date(rec.expiryDate).toISOString().slice(0, 10)}`
+        : '';
+      return `${idx + 1}. ${rec.name} (${rec.strength}) [${rec.category}] — ${
+        rec.genericName
+      } • Stock: ${rec.stockQuantity ?? 0} ${rec.unit || ''} • ₹${
+        rec.unitPrice ?? 0
+      }${exp}`;
     }
     if (model === 'Patient') {
       const extras = [];
