@@ -119,16 +119,82 @@ router.get('/appointments', async (req, res, next) => {
       filter.appointmentDate = { $gte: dayStart, $lte: dayEnd };
     }
 
-    const appointments = await Appointment.find(filter)
-      .populate(
-        'patientId',
-        'uhid fullName relation age gender bloodGroup allergies chronicConditions phone'
-      )
-      .populate('doctorId', 'name specialization consultationFee')
-      .sort({ appointmentDate: -1, tokenNumber: 1 })
-      .limit(DEFAULT_QUERY_LIMIT);
+    if (req.query.search) {
+      const rawSearch = String(req.query.search).trim();
+      const safePattern = escapeRegex(rawSearch);
+      if (safePattern) {
+        const matchingPatients = await Patient.find({
+          $or: [
+            { fullName: { $regex: safePattern, $options: 'i' } },
+            { phone: { $regex: safePattern, $options: 'i' } },
+            { uhid: { $regex: safePattern, $options: 'i' } },
+          ],
+        })
+          .select('_id')
+          .lean();
 
-    res.json({ appointments });
+        const matchingDoctors = await Doctor.find({
+          name: { $regex: safePattern, $options: 'i' },
+        })
+          .select('_id')
+          .lean();
+
+        const orConditions = [
+          { bookedByPhone: { $regex: safePattern, $options: 'i' } },
+          { chiefComplaint: { $regex: safePattern, $options: 'i' } },
+        ];
+        if (matchingPatients.length > 0) {
+          orConditions.push({
+            patientId: { $in: matchingPatients.map((p) => p._id) },
+          });
+        }
+        if (matchingDoctors.length > 0) {
+          orConditions.push({
+            doctorId: { $in: matchingDoctors.map((d) => d._id) },
+          });
+        }
+        const strippedToken = rawSearch.replace(/^#/, '');
+        if (/^\d+$/.test(strippedToken)) {
+          orConditions.push({ tokenNumber: Number(strippedToken) });
+        }
+        filter.$or = orConditions;
+      }
+    }
+
+    const rawPage = Number.parseInt(String(req.query.page ?? '1'), 10);
+    const rawLimit = Number.parseInt(
+      String(req.query.limit ?? DEFAULT_QUERY_LIMIT),
+      10
+    );
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(rawLimit, DEFAULT_QUERY_LIMIT)
+        : DEFAULT_QUERY_LIMIT;
+    const skip = (page - 1) * limit;
+
+    const [appointments, total] = await Promise.all([
+      Appointment.find(filter)
+        .populate(
+          'patientId',
+          'uhid fullName relation age gender bloodGroup allergies chronicConditions phone'
+        )
+        .populate('doctorId', 'name specialization consultationFee')
+        .sort({ appointmentDate: -1, tokenNumber: 1 })
+        .skip(skip)
+        .limit(limit),
+      Appointment.countDocuments(filter),
+    ]);
+
+    res.json({
+      appointments,
+      pagination: {
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
+    });
   } catch (err) {
     next(err);
   }

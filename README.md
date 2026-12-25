@@ -11,6 +11,7 @@ Backend REST & real-time API for **CarePlus / Arogya Clinic Desk**, built with *
 | Runtime | Node.js (`"type": "module"`) |
 | Framework | Express `^4.21.2` |
 | Database & ODM | MongoDB + Mongoose `^8.9.5` |
+| AI Assistant | Google Gen AI SDK (`@google/genai ^3.12.0`) with free-tier fallback chain |
 | Authentication | JWT (`jsonwebtoken ^9.0.2`), `bcryptjs ^2.4.3`, `cookie-parser ^1.4.7` |
 | Real-Time Updates | Socket.IO `^4.8.1` |
 | CORS & Config | `cors ^2.8.5`, `dotenv ^16.4.7` |
@@ -23,8 +24,10 @@ Backend REST & real-time API for **CarePlus / Arogya Clinic Desk**, built with *
 ```text
 server/
 ├── config/
+│   ├── aiConfig.js            # Gemini SDK client, fallback models & chatRouterSchema
 │   └── db.js                  # MongoDB connection via MONGODB_URI
 ├── controllers/
+│   ├── aiController.js        # Protected read-only AI router & queryPlan executor
 │   ├── authController.js      # Patient OTP send & verify handlers
 │   └── patientController.js   # OTP-gated family patient registration (max 4/phone)
 ├── middleware/
@@ -33,17 +36,20 @@ server/
 │   ├── Appointment.js         # Daily queue appointments & unique token index
 │   ├── Bill.js                # Itemized INR (₹) invoices & payment status
 │   ├── Doctor.js              # Doctor profiles, consultation fees & availability
+│   ├── Medicine.js            # Clinic medicine catalog (`medicines` collection)
 │   ├── OtpSession.js          # 5-minute TTL OTP hashes & attempt tracking
 │   ├── Patient.js             # Family member profiles (max 4 active per mobile)
 │   ├── Staff.js               # Staff accounts (ADMIN, DOCTOR, RECEPTIONIST)
-│   └── VisitRecord.js         # Vitals, diagnosis, clinical notes & prescriptions
+│   └── VisitRecord.js         # EHR/SOAP visit records, vitals, diagnoses, Rx & orders
 ├── routes/
+│   ├── aiRoutes.js            # /api/ai/* (protected read-only Gemini assistant)
 │   ├── authRoutes.js          # /api/auth/* (OTP, staff login/logout/me, staff CRUD)
-│   ├── clinicRoutes.js        # /api/clinic/* (doctors, patients, queue, visits, bills)
+│   ├── clinicRoutes.js        # /api/clinic/* (doctors, patients, medicines, queue, visits, bills)
 │   └── patientRoutes.js       # /api/patients/* (patient registration)
 ├── utils/
 │   └── validators.js          # Indian phone regex, ISO date regex, sanitizers
 ├── index.js                   # Express app, Socket.IO server, middleware & error handler
+├── seedMedicines.js           # Idempotent seed script for 15 clinic/dental medicines
 └── package.json
 ```
 
@@ -60,6 +66,8 @@ Create a `.env` file in `server/` with the following variables:
 | `PORT` | No | `5000` | HTTP & Socket.IO server port. |
 | `CLIENT_URL` | No | `http://localhost:3000` | Allowed CORS origin for both Express and Socket.IO (`credentials: true`). |
 | `NODE_ENV` | No | `development` | When `production`, enables `secure: true` & `sameSite: 'none'` cookies and omits `devOtp` from `/api/auth/send-otp`. |
+| `GEMINI_API_KEY` | For AI | — | Google AI Studio API key used by `@google/genai` on `/api/ai/*`. |
+| `GEMINI_MODEL` | No | — | Optional primary model ID prepended to the free-tier fallback chain. |
 
 ---
 
@@ -75,7 +83,12 @@ Create a `.env` file in `server/` with the following variables:
    npm run dev
    ```
 
-3. **Start in production mode:**
+3. **Seed sample medicines (optional, idempotent):**
+   ```bash
+   node seedMedicines.js
+   ```
+
+4. **Start in production mode:**
    ```bash
    npm start
    ```
@@ -128,13 +141,21 @@ The server listens on `http://localhost:5000` (or `process.env.PORT`) and expose
 | Method | Endpoint | Auth | Description |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/clinic/doctors` | Public | Lists doctors sorted by `name`. Supports `?availableToday=true`. |
-| `GET` | `/api/clinic/patients` | Public | Lists active patients (`limit 100`). Supports `?phone=`, `?uhid=`, and `?search=` (case-insensitive regex on `fullName`, `phone`, `uhid`). |
-| `GET` | `/api/clinic/appointments` | Public | Lists appointments (`limit 100`), populated with `patientId` and `doctorId`. Supports `?doctorId=`, `?status=`, `?patientId=`, and `?date=YYYY-MM-DD`. |
+| `GET` | `/api/clinic/patients` | Public | Lists active patients with pagination (`page`, `limit`). Supports `?phone=`, `?uhid=`, and `?search=`. |
+| `GET` | `/api/clinic/medicines` | Public | Searches active medicines with pagination (`page`, `limit`). Supports `?search=`, `?category=`, and `?inStockOnly=true`. |
+| `GET` | `/api/clinic/appointments` | Public | Lists appointments with pagination (`page`, `limit`), populated with `patientId` and `doctorId`. Supports `?search=` (patient name/phone/UHID, doctor name, complaint, `#token`), `?doctorId=`, `?status=`, `?patientId=`, and `?date=YYYY-MM-DD`. |
 | `POST` | `/api/clinic/appointments` | `protect` + `ADMIN \| DOCTOR \| RECEPTIONIST` | Creates a new appointment with auto-incremented daily `tokenNumber` per doctor, emits `queue:updated` (`CREATED`), and returns `201 { appointment }`. |
 | `PATCH` | `/api/clinic/appointments/:id` | `protect` + `ADMIN \| DOCTOR \| RECEPTIONIST` | Updates `status`, `chiefComplaint`, or `timeSlot`, and emits `queue:updated` (`UPDATED`) via Socket.IO. |
-| `GET` | `/api/clinic/visits/:appointmentId` | `protect` | Fetches the `VisitRecord` for a given `appointmentId`, populated with `patientId` and `doctorId`. |
+| `GET` | `/api/clinic/visits/:appointmentId` | `protect` | Fetches the `VisitRecord` for a given `appointmentId`, populated with `patientId`, `doctorId`, and `prescriptions.medicineId`. |
+| `POST` | `/api/clinic/visits` | `protect` + `ADMIN \| DOCTOR \| RECEPTIONIST` | Creates or updates a `VisitRecord` (vitals, SOAP, diagnoses, `prescriptions` linked to `Medicine`, lab orders, procedures, referral, follow-up, sign-off). |
 | `GET` | `/api/clinic/bills` | `protect` | Lists INR (`₹`) bills (`limit 100`). Supports `?patientId=`, `?appointmentId=`, and `?paymentStatus=`. |
 | `POST` | `/api/clinic/bills` | `protect` + `ADMIN \| DOCTOR \| RECEPTIONIST` | Creates or updates a bill for an `appointmentId` (accepts `items`, `discount`, `amountPaid`, `paymentStatus`, `paymentMethod`), auto-generates `invoiceNumber` (`INV-YYYYMMDD-XXXX`) on create, and authoritatively recomputes `subTotal`, `grandTotal`, `dueAmount`, and `paymentStatus` via `Bill` `pre('save')`. |
+
+### AI Assistant (`/api/ai`) — Strictly Read-Only
+| Method | Endpoint | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/ai/status` | `protect` + `ADMIN \| DOCTOR \| RECEPTIONIST` | Reports whether `GEMINI_API_KEY` is configured and lists the active fallback model chain. |
+| `POST` | `/api/ai/chat` | `protect` + `ADMIN \| DOCTOR \| RECEPTIONIST` | Uses `@google/genai` with `chatRouterSchema` structured JSON output and automatic fallback across free-tier Gemini/Gemma models. Strictly read-only (zero write operations). Accepts `{ message, patientIds, history }`; when `patientIds` are provided (`@` mention), queries stay strictly scoped to those patients. |
 
 ---
 
@@ -145,7 +166,8 @@ The server listens on `http://localhost:5000` (or `process.env.PORT`) and expose
 - **`Patient`** (`models/Patient.js`): `phone` (10-digit Indian mobile, indexed), `uhid` (unique), `fullName`, `relation` (`Self`, `Spouse`, `Child`, `Parent`, `Sibling`, `Other`), `age` (`0–130`), `gender` (`Male`, `Female`, `Other`), `bloodGroup`, `allergies`, `chronicConditions`, `isActive`. Includes a `pre('save')` hook blocking > 4 active members per `phone`.
 - **`OtpSession`** (`models/OtpSession.js`): `phone`, `otpHash`, `attempts` (max `5`), `verified`, `expiresAt` (MongoDB TTL index auto-deletes expired records).
 - **`Appointment`** (`models/Appointment.js`): `patientId`, `doctorId`, `bookedByPhone`, `appointmentDate`, `timeSlot`, `tokenNumber` (`>= 1`), `bookingType` (`Online`, `Walk-In`), `status` (`Scheduled`, `Checked-In`, `In-Consultation`, `Completed`, `Cancelled`, `No-Show`), `chiefComplaint`. Unique compound index on `{ doctorId, appointmentDate, tokenNumber }`. Includes `post('save')` and `post('findOneAndUpdate')` hooks that automatically create a pending `Bill` with `dueAmount` set to the assigned `Doctor`'s `consultationFee` when `status` becomes `'In-Consultation'` (if no bill exists yet for that appointment).
-- **`VisitRecord`** (`models/VisitRecord.js`): `appointmentId` (unique), `patientId`, `doctorId`, `vitals` (`bloodPressure`, `temperatureF`, `pulseBpm`, `weightKg`), `diagnosis`, `clinicalNotes`, `prescriptions` (`medicineName`, `dosage`, `duration`, `instructions`), `followUpDate`.
+- **`Medicine`** (`models/Medicine.js`, collection `medicines`): `medicineCode` (unique sparse), `name`, `genericName`, `brandName`, `category`, `dosageForm`, `strength`, `unit`, `manufacturer`, `batchNumber`, `expiryDate`, `stockQuantity`, `minimumStockThreshold`, `unitPrice` (INR), `taxPercent` (GST %), `requiresPrescription`, `isControlledSubstance`, `storageInstructions`, `sideEffects`, `isActive`. Includes text search index and `{ expiryDate, stockQuantity }` FEFO compound index.
+- **`VisitRecord`** (`models/VisitRecord.js`): `appointmentId` (unique), `patientId`, `doctorId`, `encounterType`, expanded `vitals` (including `respiratoryRate`, `spo2Percent`, `heightCm`, auto-computed `bmi`, `bloodGlucoseMgDl`, `painScore`), structured `soap` (`subjective`, `objective`, `assessment`, `plan`), `diagnosis` + ICD-10-ready `diagnoses`, `clinicalNotes`, `prescriptions` (linked via `medicineId` to `Medicine`, with `frequency`, `route`, `timing`, `duration`, `quantity`, `instructions`), `labOrders`, `procedures`, `referral`, `followUpDate`, `followUpNotes`, `isSigned`, `signedAt`, `signedBy`.
 - **`Bill`** (`models/Bill.js`): `invoiceNumber` (unique), `appointmentId` (unique), `patientId`, `items` (`description`, `quantity`, `unitPrice`, `amount`), `subTotal`, `discount`, `grandTotal`, `amountPaid`, `dueAmount`, `paymentStatus` (`Pending`, `Paid`, `Partially Paid`, `Refunded`), `paymentMethod` (`UPI`, `Cash`, `Card`, `None`), `paidAt`. `pre('save')` automatically recomputes line amounts, `subTotal`, `grandTotal`, clamped `amountPaid`, `dueAmount`, synchronized `paymentStatus`, and `paidAt`.
 
 ---
