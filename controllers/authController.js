@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import bcrypt from 'bcryptjs';
 import OtpSession, {
   OTP_TTL_MS,
   MAX_OTP_ATTEMPTS,

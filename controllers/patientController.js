@@ -1,13 +1,10 @@
-import crypto from 'crypto';
 import OtpSession from '../models/OtpSession.js';
 import Patient, { MAX_FAMILY_MEMBERS } from '../models/Patient.js';
-import { parseIndianPhone, sanitizeStringList } from '../utils/validators.js';
-
-const generateUhid = () => {
-  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const randomPart = crypto.randomBytes(3).toString('hex').toUpperCase();
-  return `CLN-${datePart}-${randomPart}`;
-};
+import {
+  generateDatedCode,
+  parseIndianPhone,
+  sanitizeStringList,
+} from '../utils/validators.js';
 
 /**
  * POST /api/patients
@@ -49,7 +46,7 @@ export const createPatient = async (req, res, next) => {
 
     const patient = await Patient.create({
       phone,
-      uhid: generateUhid(),
+      uhid: generateDatedCode('CLN', 3),
       fullName,
       relation,
       age,

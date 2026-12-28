@@ -1,5 +1,4 @@
 import express from 'express';
-import crypto from 'crypto';
 import Doctor from '../models/Doctor.js';
 import Patient from '../models/Patient.js';
 import Appointment from '../models/Appointment.js';
@@ -10,19 +9,27 @@ import OtpSession from '../models/OtpSession.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
 import {
   ISO_DATE_REGEX,
+  buildPaginationMeta,
   escapeRegex,
+  generateDatedCode,
   parseIndianPhone,
+  parsePagination,
   pickDefinedFields,
 } from '../utils/validators.js';
 
 const router = express.Router();
 const DEFAULT_QUERY_LIMIT = 100;
 
-const generateInvoiceNumber = () => {
-  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const randomPart = crypto.randomBytes(2).toString('hex').toUpperCase();
-  return `INV-${datePart}-${randomPart}`;
-};
+const APPOINTMENT_PATIENT_SELECT =
+  'uhid fullName relation age gender bloodGroup allergies chronicConditions phone';
+const DOCTOR_SELECT = 'name specialization consultationFee';
+const VISIT_PATIENT_SELECT =
+  'uhid fullName age gender bloodGroup allergies chronicConditions';
+const PRESCRIPTION_MEDICINE_SELECT =
+  'medicineCode name genericName strength dosageForm unit unitPrice stockQuantity';
+const BILL_PATIENT_SELECT = 'uhid fullName phone age gender relation';
+const BILL_APPOINTMENT_SELECT =
+  'appointmentDate timeSlot tokenNumber chiefComplaint doctorId';
 
 // ---------------------------------------------------------------------------
 // Doctors
@@ -67,17 +74,11 @@ router.get('/patients', async (req, res, next) => {
       }
     }
 
-    const rawPage = Number.parseInt(String(req.query.page ?? '1'), 10);
-    const rawLimit = Number.parseInt(
-      String(req.query.limit ?? DEFAULT_QUERY_LIMIT),
-      10
+    const { page, limit, skip } = parsePagination(
+      req.query,
+      DEFAULT_QUERY_LIMIT,
+      DEFAULT_QUERY_LIMIT
     );
-    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
-    const limit =
-      Number.isFinite(rawLimit) && rawLimit > 0
-        ? Math.min(rawLimit, DEFAULT_QUERY_LIMIT)
-        : DEFAULT_QUERY_LIMIT;
-    const skip = (page - 1) * limit;
 
     const [patients, total] = await Promise.all([
       Patient.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
@@ -86,12 +87,7 @@ router.get('/patients', async (req, res, next) => {
 
     res.json({
       patients,
-      pagination: {
-        total,
-        page,
-        limit,
-        totalPages: Math.max(1, Math.ceil(total / limit)),
-      },
+      pagination: buildPaginationMeta(total, page, limit),
     });
   } catch (err) {
     next(err);
@@ -161,25 +157,16 @@ router.get('/appointments', async (req, res, next) => {
       }
     }
 
-    const rawPage = Number.parseInt(String(req.query.page ?? '1'), 10);
-    const rawLimit = Number.parseInt(
-      String(req.query.limit ?? DEFAULT_QUERY_LIMIT),
-      10
+    const { page, limit, skip } = parsePagination(
+      req.query,
+      DEFAULT_QUERY_LIMIT,
+      DEFAULT_QUERY_LIMIT
     );
-    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
-    const limit =
-      Number.isFinite(rawLimit) && rawLimit > 0
-        ? Math.min(rawLimit, DEFAULT_QUERY_LIMIT)
-        : DEFAULT_QUERY_LIMIT;
-    const skip = (page - 1) * limit;
 
     const [appointments, total] = await Promise.all([
       Appointment.find(filter)
-        .populate(
-          'patientId',
-          'uhid fullName relation age gender bloodGroup allergies chronicConditions phone'
-        )
-        .populate('doctorId', 'name specialization consultationFee')
+        .populate('patientId', APPOINTMENT_PATIENT_SELECT)
+        .populate('doctorId', DOCTOR_SELECT)
         .sort({ appointmentDate: -1, tokenNumber: 1 })
         .skip(skip)
         .limit(limit),
@@ -188,12 +175,7 @@ router.get('/appointments', async (req, res, next) => {
 
     res.json({
       appointments,
-      pagination: {
-        total,
-        page,
-        limit,
-        totalPages: Math.max(1, Math.ceil(total / limit)),
-      },
+      pagination: buildPaginationMeta(total, page, limit),
     });
   } catch (err) {
     next(err);
@@ -284,11 +266,8 @@ router.post(
       });
 
       const appointment = await Appointment.findById(created._id)
-        .populate(
-          'patientId',
-          'uhid fullName relation age gender bloodGroup allergies chronicConditions phone'
-        )
-        .populate('doctorId', 'name specialization consultationFee');
+        .populate('patientId', APPOINTMENT_PATIENT_SELECT)
+        .populate('doctorId', DOCTOR_SELECT);
 
       const io = req.app.get('io');
       if (io) io.emit('queue:updated', { type: 'CREATED', appointment });
@@ -366,12 +345,7 @@ router.get('/medicines', async (req, res, next) => {
       }
     }
 
-    const rawPage = Number.parseInt(String(req.query.page ?? '1'), 10);
-    const rawLimit = Number.parseInt(String(req.query.limit ?? '20'), 10);
-    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
-    const limit =
-      Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 20;
-    const skip = (page - 1) * limit;
+    const { page, limit, skip } = parsePagination(req.query, 20, 100);
 
     const [medicines, total] = await Promise.all([
       Medicine.find(filter).sort({ name: 1 }).skip(skip).limit(limit).lean(),
@@ -380,12 +354,7 @@ router.get('/medicines', async (req, res, next) => {
 
     res.json({
       medicines,
-      pagination: {
-        total,
-        page,
-        limit,
-        totalPages: Math.max(1, Math.ceil(total / limit)),
-      },
+      pagination: buildPaginationMeta(total, page, limit),
     });
   } catch (err) {
     next(err);
@@ -400,12 +369,9 @@ router.get('/medicines', async (req, res, next) => {
 router.get('/visits/:appointmentId', protect, async (req, res, next) => {
   try {
     const visit = await VisitRecord.findOne({ appointmentId: req.params.appointmentId })
-      .populate('patientId', 'uhid fullName age gender bloodGroup allergies chronicConditions')
-      .populate('doctorId', 'name specialization consultationFee')
-      .populate(
-        'prescriptions.medicineId',
-        'medicineCode name genericName strength dosageForm unit unitPrice stockQuantity'
-      );
+      .populate('patientId', VISIT_PATIENT_SELECT)
+      .populate('doctorId', DOCTOR_SELECT)
+      .populate('prescriptions.medicineId', PRESCRIPTION_MEDICINE_SELECT);
     res.json({ visit });
   } catch (err) {
     next(err);
@@ -523,12 +489,9 @@ router.post(
       await visit.save();
 
       const populated = await VisitRecord.findById(visit._id)
-        .populate('patientId', 'uhid fullName age gender bloodGroup allergies chronicConditions')
-        .populate('doctorId', 'name specialization consultationFee')
-        .populate(
-          'prescriptions.medicineId',
-          'medicineCode name genericName strength dosageForm unit unitPrice stockQuantity'
-        );
+        .populate('patientId', VISIT_PATIENT_SELECT)
+        .populate('doctorId', DOCTOR_SELECT)
+        .populate('prescriptions.medicineId', PRESCRIPTION_MEDICINE_SELECT);
 
       return res.status(isNew ? 201 : 200).json({ visit: populated });
     } catch (err) {
@@ -546,8 +509,8 @@ router.get('/bills', protect, async (req, res, next) => {
     if (req.query.paymentStatus) filter.paymentStatus = req.query.paymentStatus;
 
     const bills = await Bill.find(filter)
-      .populate('patientId', 'uhid fullName phone age gender relation')
-      .populate('appointmentId', 'appointmentDate timeSlot tokenNumber chiefComplaint doctorId')
+      .populate('patientId', BILL_PATIENT_SELECT)
+      .populate('appointmentId', BILL_APPOINTMENT_SELECT)
       .sort({ createdAt: -1 })
       .limit(DEFAULT_QUERY_LIMIT);
 
@@ -598,7 +561,7 @@ router.post(
 
       if (isNew) {
         bill = new Bill({
-          invoiceNumber: generateInvoiceNumber(),
+          invoiceNumber: generateDatedCode('INV', 2),
           appointmentId,
           patientId: resolvedPatientId,
           items: Array.isArray(items) ? items : [],
@@ -624,8 +587,8 @@ router.post(
       await bill.save();
 
       const populated = await Bill.findById(bill._id)
-        .populate('patientId', 'uhid fullName phone age gender relation')
-        .populate('appointmentId', 'appointmentDate timeSlot tokenNumber chiefComplaint doctorId');
+        .populate('patientId', BILL_PATIENT_SELECT)
+        .populate('appointmentId', BILL_APPOINTMENT_SELECT);
 
       return res.status(isNew ? 201 : 200).json({ bill: populated });
     } catch (err) {
