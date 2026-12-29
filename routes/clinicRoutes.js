@@ -1,4 +1,5 @@
 import express from 'express';
+import ExcelJS from 'exceljs';
 import Doctor from '../models/Doctor.js';
 import Patient from '../models/Patient.js';
 import Appointment from '../models/Appointment.js';
@@ -93,6 +94,199 @@ router.get('/patients', async (req, res, next) => {
     next(err);
   }
 });
+
+// GET /api/clinic/patients/export
+router.get(
+  '/patients/export',
+  protect,
+  authorize('ADMIN', 'DOCTOR', 'RECEPTIONIST'),
+  async (req, res, next) => {
+    try {
+      const patientFilter = { isActive: true };
+      const searchStr = String(req.query.search || '').trim();
+      if (searchStr) {
+        const safePattern = escapeRegex(searchStr);
+        patientFilter.$or = [
+          { fullName: { $regex: safePattern, $options: 'i' } },
+          { phone: { $regex: safePattern, $options: 'i' } },
+          { uhid: { $regex: safePattern, $options: 'i' } },
+        ];
+      }
+
+      const mode = String(req.query.filter || 'all').toLowerCase();
+      const partialOnly = req.query.partialOnly === 'true';
+
+      const [patients, bills] = await Promise.all([
+        Patient.find(patientFilter).sort({ createdAt: -1 }).lean(),
+        Bill.find({})
+          .select('patientId grandTotal amountPaid dueAmount paymentStatus')
+          .lean(),
+      ]);
+
+      const billingMap = new Map();
+      for (const bill of bills) {
+        const pid = String(bill.patientId || '');
+        if (!pid) continue;
+        const grandTotal = Number(bill.grandTotal ?? 0);
+        const paidAmt =
+          bill.amountPaid !== undefined && bill.amountPaid !== null
+            ? Number(bill.amountPaid)
+            : bill.paymentStatus === 'Paid'
+              ? grandTotal
+              : 0;
+        const dueAmt =
+          bill.dueAmount !== undefined && bill.dueAmount !== null
+            ? Math.max(0, Number(bill.dueAmount))
+            : Math.max(0, grandTotal - paidAmt);
+        const isPartial =
+          bill.paymentStatus === 'Partially Paid' ||
+          (paidAmt > 0 && dueAmt > 0);
+
+        const curr = billingMap.get(pid) || {
+          totalBilled: 0,
+          totalPaid: 0,
+          totalDue: 0,
+          hasPartial: false,
+          billCount: 0,
+        };
+        curr.billCount += 1;
+        curr.totalBilled += grandTotal;
+        curr.totalPaid += paidAmt;
+        if (bill.paymentStatus !== 'Refunded') {
+          curr.totalDue += dueAmt;
+        }
+        if (isPartial) curr.hasPartial = true;
+        billingMap.set(pid, curr);
+      }
+
+      let rows = patients.map((p) => {
+        const stats = billingMap.get(String(p._id)) || {
+          totalBilled: 0,
+          totalPaid: 0,
+          totalDue: 0,
+          hasPartial: false,
+          billCount: 0,
+        };
+        const status =
+          stats.billCount === 0
+            ? 'No Bills'
+            : stats.hasPartial
+              ? 'Partial Payment'
+              : stats.totalDue > 0
+                ? 'Due Pending'
+                : 'Cleared';
+        return { patient: p, stats, status };
+      });
+
+      if (mode === 'dues') {
+        rows = rows.filter((r) => r.stats.totalDue > 0);
+        if (partialOnly) {
+          rows = rows.filter((r) => r.stats.hasPartial);
+        }
+      } else if (mode === 'family') {
+        rows.sort((a, b) =>
+          String(a.patient.phone || '').localeCompare(
+            String(b.patient.phone || '')
+          )
+        );
+      }
+
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = 'CarePlus Clinic Desk';
+      workbook.created = new Date();
+
+      const sheet = workbook.addWorksheet('Patients', {
+        views: [{ state: 'frozen', ySplit: 1 }],
+      });
+
+      sheet.columns = [
+        { header: 'UHID', key: 'uhid', width: 20 },
+        { header: 'Full Name', key: 'fullName', width: 24 },
+        { header: 'Relation', key: 'relation', width: 12 },
+        { header: 'Age', key: 'age', width: 8 },
+        { header: 'Gender', key: 'gender', width: 10 },
+        { header: 'Phone', key: 'phone', width: 16 },
+        { header: 'Blood Group', key: 'bloodGroup', width: 12 },
+        { header: 'Allergies', key: 'allergies', width: 24 },
+        { header: 'Chronic Conditions', key: 'chronicConditions', width: 24 },
+        { header: 'Total Billed (INR)', key: 'totalBilled', width: 18 },
+        { header: 'Amount Paid (INR)', key: 'totalPaid', width: 18 },
+        { header: 'Due Amount (INR)', key: 'totalDue', width: 18 },
+        { header: 'Billing Status', key: 'billingStatus', width: 18 },
+        { header: 'Registered Date', key: 'createdAt', width: 16 },
+      ];
+
+      const headerRow = sheet.getRow(1);
+      headerRow.height = 26;
+      headerRow.eachCell((cell) => {
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: 'FF006A6A' },
+        };
+        cell.alignment = { vertical: 'middle', horizontal: 'left' };
+      });
+
+      for (const { patient: p, stats, status } of rows) {
+        const added = sheet.addRow({
+          uhid: p.uhid || '',
+          fullName: p.fullName || '',
+          relation: p.relation || '',
+          age: p.age ?? '',
+          gender: p.gender || '',
+          phone: p.phone ? `+91 ${p.phone}` : '',
+          bloodGroup: p.bloodGroup || '',
+          allergies: Array.isArray(p.allergies) ? p.allergies.join(', ') : '',
+          chronicConditions: Array.isArray(p.chronicConditions)
+            ? p.chronicConditions.join(', ')
+            : '',
+          totalBilled: stats.totalBilled,
+          totalPaid: stats.totalPaid,
+          totalDue: stats.totalDue,
+          billingStatus: status,
+          createdAt: p.createdAt
+            ? new Date(p.createdAt).toISOString().slice(0, 10)
+            : '',
+        });
+
+        ['totalBilled', 'totalPaid', 'totalDue'].forEach((colKey) => {
+          added.getCell(colKey).numFmt = '#,##0.00';
+        });
+      }
+
+      sheet.autoFilter = {
+        from: 'A1',
+        to: `N${Math.max(1, rows.length + 1)}`,
+      };
+
+      const today = new Date().toISOString().slice(0, 10);
+      const suffix =
+        mode === 'dues'
+          ? partialOnly
+            ? 'dues-partial'
+            : 'dues'
+          : mode === 'family'
+            ? 'families'
+            : 'all';
+      const filename = `patients-${suffix}-${today}.xlsx`;
+
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      );
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${filename}"`
+      );
+
+      await workbook.xlsx.write(res);
+      res.end();
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 // ---------------------------------------------------------------------------
 // Appointments (Daily Queue)
