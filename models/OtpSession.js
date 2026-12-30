@@ -37,5 +37,13 @@ const otpSessionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+otpSessionSchema.statics.findVerifiedForPhone = function (phone) {
+  return this.findOne({
+    phone,
+    verified: true,
+    expiresAt: { $gt: new Date() },
+  }).sort({ createdAt: -1 });
+};
+
 const OtpSession = mongoose.model('OtpSession', otpSessionSchema);
 export default OtpSession;

@@ -12,8 +12,11 @@ import { exportLimiter } from '../middleware/rateLimitMiddleware.js';
 import {
   ISO_DATE_REGEX,
   buildPaginationMeta,
+  buildPatientSearchOr,
   escapeRegex,
+  formatIsoDate,
   generateDatedCode,
+  getBillAmounts,
   parseIndianPhone,
   parsePagination,
   pickDefinedFields,
@@ -66,14 +69,8 @@ router.get('/patients', async (req, res, next) => {
       filter.uhid = String(req.query.uhid).trim();
     }
     if (req.query.search) {
-      const safePattern = escapeRegex(String(req.query.search).trim());
-      if (safePattern) {
-        filter.$or = [
-          { fullName: { $regex: safePattern, $options: 'i' } },
-          { phone: { $regex: safePattern, $options: 'i' } },
-          { uhid: { $regex: safePattern, $options: 'i' } },
-        ];
-      }
+      const searchOr = buildPatientSearchOr(req.query.search);
+      if (searchOr) filter.$or = searchOr;
     }
 
     const { page, limit, skip } = parsePagination(
@@ -105,14 +102,9 @@ router.get(
   async (req, res, next) => {
     try {
       const patientFilter = { isActive: true };
-      const searchStr = String(req.query.search || '').trim();
-      if (searchStr) {
-        const safePattern = escapeRegex(searchStr);
-        patientFilter.$or = [
-          { fullName: { $regex: safePattern, $options: 'i' } },
-          { phone: { $regex: safePattern, $options: 'i' } },
-          { uhid: { $regex: safePattern, $options: 'i' } },
-        ];
+      const searchOr = buildPatientSearchOr(req.query.search);
+      if (searchOr) {
+        patientFilter.$or = searchOr;
       }
 
       const mode = String(req.query.filter || 'all').toLowerCase();
@@ -129,17 +121,7 @@ router.get(
       for (const bill of bills) {
         const pid = String(bill.patientId || '');
         if (!pid) continue;
-        const grandTotal = Number(bill.grandTotal ?? 0);
-        const paidAmt =
-          bill.amountPaid !== undefined && bill.amountPaid !== null
-            ? Number(bill.amountPaid)
-            : bill.paymentStatus === 'Paid'
-              ? grandTotal
-              : 0;
-        const dueAmt =
-          bill.dueAmount !== undefined && bill.dueAmount !== null
-            ? Math.max(0, Number(bill.dueAmount))
-            : Math.max(0, grandTotal - paidAmt);
+        const { grandTotal, paidAmt, dueAmt } = getBillAmounts(bill);
         const isPartial =
           bill.paymentStatus === 'Partially Paid' ||
           (paidAmt > 0 && dueAmt > 0);
@@ -247,9 +229,7 @@ router.get(
           totalPaid: stats.totalPaid,
           totalDue: stats.totalDue,
           billingStatus: status,
-          createdAt: p.createdAt
-            ? new Date(p.createdAt).toISOString().slice(0, 10)
-            : '',
+          createdAt: formatIsoDate(p.createdAt),
         });
 
         ['totalBilled', 'totalPaid', 'totalDue'].forEach((colKey) => {
@@ -262,7 +242,7 @@ router.get(
         to: `N${Math.max(1, rows.length + 1)}`,
       };
 
-      const today = new Date().toISOString().slice(0, 10);
+      const today = formatIsoDate(new Date());
       const suffix =
         mode === 'dues'
           ? partialOnly
@@ -316,11 +296,7 @@ router.get('/appointments', async (req, res, next) => {
       const safePattern = escapeRegex(rawSearch);
       if (safePattern) {
         const matchingPatients = await Patient.find({
-          $or: [
-            { fullName: { $regex: safePattern, $options: 'i' } },
-            { phone: { $regex: safePattern, $options: 'i' } },
-            { uhid: { $regex: safePattern, $options: 'i' } },
-          ],
+          $or: buildPatientSearchOr(rawSearch),
         })
           .select('_id')
           .lean();
@@ -403,11 +379,7 @@ router.post(
 
       const phone = parseIndianPhone(bookedByPhone);
 
-      const verifiedSession = await OtpSession.findOne({
-        phone,
-        verified: true,
-        expiresAt: { $gt: new Date() },
-      }).sort({ createdAt: -1 });
+      const verifiedSession = await OtpSession.findVerifiedForPhone(phone);
 
       if (!verifiedSession) {
         return res.status(401).json({
@@ -419,7 +391,7 @@ router.post(
       const dateStr =
         appointmentDate && ISO_DATE_REGEX.test(String(appointmentDate).trim())
           ? String(appointmentDate).trim()
-          : new Date().toISOString().slice(0, 10);
+          : formatIsoDate(new Date());
       const normalizedDate = new Date(`${dateStr}T00:00:00.000Z`);
 
       const [patient, doctor] = await Promise.all([

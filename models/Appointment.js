@@ -1,12 +1,5 @@
-import crypto from 'crypto';
 import mongoose from 'mongoose';
-import { INDIAN_PHONE_REGEX } from '../utils/validators.js';
-
-const generateInvoiceNumber = () => {
-  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const randomPart = crypto.randomBytes(2).toString('hex').toUpperCase();
-  return `INV-${datePart}-${randomPart}`;
-};
+import { INDIAN_PHONE_REGEX, generateDatedCode } from '../utils/validators.js';
 
 /**
  * Automatically create a pending consultation Bill seeded with the assigned
@@ -32,7 +25,7 @@ const ensureConsultationBill = async (doc) => {
 
   try {
     await Bill.create({
-      invoiceNumber: generateInvoiceNumber(),
+      invoiceNumber: generateDatedCode('INV', 2),
       appointmentId: doc._id,
       patientId,
       items: [

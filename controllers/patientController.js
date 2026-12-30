@@ -25,11 +25,7 @@ export const createPatient = async (req, res, next) => {
     } = req.body ?? {};
 
     // Verify OTP session state directly from MongoDB (no localStorage/sessionStorage).
-    const verifiedSession = await OtpSession.findOne({
-      phone,
-      verified: true,
-      expiresAt: { $gt: new Date() },
-    }).sort({ createdAt: -1 });
+    const verifiedSession = await OtpSession.findVerifiedForPhone(phone);
 
     if (!verifiedSession) {
       return res.status(401).json({

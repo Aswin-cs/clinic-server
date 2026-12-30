@@ -49,12 +49,53 @@ export const sanitizeStringList = (input) => {
 };
 
 /**
+ * Format a Date/timestamp as `YYYY-MM-DD`, or return `''` if missing/invalid.
+ */
+export const formatIsoDate = (value = new Date()) => {
+  if (!value) return '';
+  const parsed = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return parsed.toISOString().slice(0, 10);
+};
+
+/**
  * Generate a date-stamped identifier like `CLN-20261228-A1B2C3`.
  */
 export const generateDatedCode = (prefix, byteLength = 2) => {
-  const datePart = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const datePart = formatIsoDate(new Date()).replace(/-/g, '');
   const randomPart = crypto.randomBytes(byteLength).toString('hex').toUpperCase();
   return `${prefix}-${datePart}-${randomPart}`;
+};
+
+/**
+ * Build a safe case-insensitive `$or` filter for searching patients by name, phone, or UHID.
+ */
+export const buildPatientSearchOr = (rawSearch) => {
+  const safePattern = escapeRegex(String(rawSearch ?? '').trim());
+  if (!safePattern) return null;
+  return [
+    { fullName: { $regex: safePattern, $options: 'i' } },
+    { phone: { $regex: safePattern, $options: 'i' } },
+    { uhid: { $regex: safePattern, $options: 'i' } },
+  ];
+};
+
+/**
+ * Compute authoritative grandTotal, paidAmt, and dueAmt for a Bill document.
+ */
+export const getBillAmounts = (bill) => {
+  const grandTotal = Number(bill?.grandTotal ?? 0);
+  const paidAmt =
+    bill?.amountPaid !== undefined && bill?.amountPaid !== null
+      ? Number(bill.amountPaid)
+      : bill?.paymentStatus === 'Paid'
+        ? grandTotal
+        : 0;
+  const dueAmt =
+    bill?.dueAmount !== undefined && bill?.dueAmount !== null
+      ? Math.max(0, Number(bill.dueAmount))
+      : Math.max(0, grandTotal - paidAmt);
+  return { grandTotal, paidAmt, dueAmt };
 };
 
 /**
