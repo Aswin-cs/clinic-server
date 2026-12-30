@@ -8,6 +8,7 @@ import Bill from '../models/Bill.js';
 import Medicine from '../models/Medicine.js';
 import OtpSession from '../models/OtpSession.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
+import { exportLimiter } from '../middleware/rateLimitMiddleware.js';
 import {
   ISO_DATE_REGEX,
   buildPaginationMeta,
@@ -98,6 +99,7 @@ router.get('/patients', async (req, res, next) => {
 // GET /api/clinic/patients/export
 router.get(
   '/patients/export',
+  exportLimiter,
   protect,
   authorize('ADMIN', 'DOCTOR', 'RECEPTIONIST'),
   async (req, res, next) => {

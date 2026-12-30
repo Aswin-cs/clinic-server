@@ -2,14 +2,15 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import Staff from '../models/Staff.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
+import { authLimiter, otpLimiter } from '../middleware/rateLimitMiddleware.js';
 import { sendOtp, verifyOtp } from '../controllers/authController.js';
 import { pickDefinedFields } from '../utils/validators.js';
 
 const router = express.Router();
 
 // Patient OTP endpoints (MongoDB-backed OtpSession)
-router.post('/send-otp', sendOtp);
-router.post('/verify-otp', verifyOtp);
+router.post('/send-otp', otpLimiter, sendOtp);
+router.post('/verify-otp', otpLimiter, verifyOtp);
 
 const COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -30,7 +31,7 @@ const getCookieOptions = (includeMaxAge = true) => {
 };
 
 // POST /api/auth/login
-router.post('/login', async (req, res, next) => {
+router.post('/login', authLimiter, async (req, res, next) => {
   try {
     const { email, password } = req.body;
     if (!email || !password) {

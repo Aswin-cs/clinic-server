@@ -11,8 +11,10 @@ import authRoutes from './routes/authRoutes.js';
 import patientRoutes from './routes/patientRoutes.js';
 import clinicRoutes from './routes/clinicRoutes.js';
 import aiRoutes from './routes/aiRoutes.js';
+import { apiLimiter } from './middleware/rateLimitMiddleware.js';
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 
 const clientOrigin = process.env.CLIENT_URL || 'http://localhost:3000';
@@ -45,6 +47,9 @@ app.use(cookieParser());
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
+
+// API rate limiting (global baseline; skips /api/health)
+app.use('/api', apiLimiter);
 
 // API Routes
 app.use('/api/auth', authRoutes);

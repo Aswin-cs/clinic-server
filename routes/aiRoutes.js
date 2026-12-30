@@ -1,5 +1,6 @@
 import express from 'express';
 import { protect, authorize } from '../middleware/authMiddleware.js';
+import { aiLimiter } from '../middleware/rateLimitMiddleware.js';
 import {
   chatWithAssistant,
   getAssistantStatus,
@@ -11,6 +12,6 @@ const router = express.Router();
 router.use(protect, authorize('ADMIN', 'DOCTOR', 'RECEPTIONIST'));
 
 router.get('/status', getAssistantStatus);
-router.post('/chat', chatWithAssistant);
+router.post('/chat', aiLimiter, chatWithAssistant);
 
 export default router;
