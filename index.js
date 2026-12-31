@@ -12,8 +12,13 @@ import patientRoutes from './routes/patientRoutes.js';
 import clinicRoutes from './routes/clinicRoutes.js';
 import aiRoutes from './routes/aiRoutes.js';
 import { apiLimiter } from './middleware/rateLimitMiddleware.js';
+import {
+  rejectMongoOperators,
+  securityHeaders,
+} from './middleware/securityMiddleware.js';
 
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
 const server = http.createServer(app);
 
@@ -34,14 +39,16 @@ io.on('connection', (socket) => {
 });
 
 // Core middleware
+app.use(securityHeaders);
 app.use(
   cors({
     origin: clientOrigin,
     credentials: true,
   })
 );
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '256kb' }));
 app.use(cookieParser());
+app.use(rejectMongoOperators);
 
 // Health check
 app.get('/api/health', (req, res) => {
@@ -70,7 +77,7 @@ app.use((err, req, res, next) => {
   }
 
   if (err.name === 'CastError') {
-    return res.status(400).json({ message: `Invalid ${err.path}: ${err.value}` });
+    return res.status(400).json({ message: `Invalid ${err.path}` });
   }
 
   if (err.code === 11000) {
@@ -82,8 +89,12 @@ app.use((err, req, res, next) => {
   if (statusCode >= 500) {
     console.error(err);
   }
+  const safeMessage =
+    statusCode >= 500 && process.env.NODE_ENV === 'production'
+      ? 'Internal Server Error'
+      : err.message || 'Internal Server Error';
   return res.status(statusCode).json({
-    message: err.message || 'Internal Server Error',
+    message: safeMessage,
   });
 });
 
@@ -91,6 +102,15 @@ const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
   try {
+    if (!process.env.JWT_SECRET) {
+      throw new Error('JWT_SECRET is not defined in environment variables.');
+    }
+    if (
+      process.env.NODE_ENV === 'production' &&
+      process.env.JWT_SECRET.length < 32
+    ) {
+      throw new Error('JWT_SECRET must be at least 32 characters in production.');
+    }
     console.log('Starting Clinic Booking API server...');
     await connectDB();
     server.listen(PORT, () => {

@@ -16,7 +16,9 @@ export const protect = async (req, res, next) => {
       return res.status(401).json({ message: 'Not authorized, no token provided' });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ['HS256'],
+    });
     const staff = await Staff.findById(decoded.id).select('-password');
 
     if (!staff || !staff.isActive) {

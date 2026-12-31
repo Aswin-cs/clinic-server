@@ -9,6 +9,7 @@ import Medicine from '../models/Medicine.js';
 import OtpSession from '../models/OtpSession.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
 import { exportLimiter } from '../middleware/rateLimitMiddleware.js';
+import { sanitizeSpreadsheetCell } from '../middleware/securityMiddleware.js';
 import {
   ISO_DATE_REGEX,
   buildPaginationMeta,
@@ -59,7 +60,7 @@ router.get('/doctors', async (req, res, next) => {
 // ---------------------------------------------------------------------------
 
 // GET /api/clinic/patients
-router.get('/patients', async (req, res, next) => {
+router.get('/patients', protect, async (req, res, next) => {
   try {
     const filter = { isActive: true };
     if (req.query.phone) {
@@ -214,21 +215,25 @@ router.get(
 
       for (const { patient: p, stats, status } of rows) {
         const added = sheet.addRow({
-          uhid: p.uhid || '',
-          fullName: p.fullName || '',
-          relation: p.relation || '',
+          uhid: sanitizeSpreadsheetCell(p.uhid),
+          fullName: sanitizeSpreadsheetCell(p.fullName),
+          relation: sanitizeSpreadsheetCell(p.relation),
           age: p.age ?? '',
-          gender: p.gender || '',
-          phone: p.phone ? `+91 ${p.phone}` : '',
-          bloodGroup: p.bloodGroup || '',
-          allergies: Array.isArray(p.allergies) ? p.allergies.join(', ') : '',
-          chronicConditions: Array.isArray(p.chronicConditions)
-            ? p.chronicConditions.join(', ')
-            : '',
+          gender: sanitizeSpreadsheetCell(p.gender),
+          phone: p.phone ? sanitizeSpreadsheetCell(`+91 ${p.phone}`) : '',
+          bloodGroup: sanitizeSpreadsheetCell(p.bloodGroup),
+          allergies: sanitizeSpreadsheetCell(
+            Array.isArray(p.allergies) ? p.allergies.join(', ') : ''
+          ),
+          chronicConditions: sanitizeSpreadsheetCell(
+            Array.isArray(p.chronicConditions)
+              ? p.chronicConditions.join(', ')
+              : ''
+          ),
           totalBilled: stats.totalBilled,
           totalPaid: stats.totalPaid,
           totalDue: stats.totalDue,
-          billingStatus: status,
+          billingStatus: sanitizeSpreadsheetCell(status),
           createdAt: formatIsoDate(p.createdAt),
         });
 
@@ -275,7 +280,7 @@ router.get(
 // ---------------------------------------------------------------------------
 
 // GET /api/clinic/appointments
-router.get('/appointments', async (req, res, next) => {
+router.get('/appointments', protect, async (req, res, next) => {
   try {
     const filter = {};
     if (req.query.doctorId) filter.doctorId = req.query.doctorId;
@@ -491,7 +496,7 @@ router.patch(
 // ---------------------------------------------------------------------------
 
 // GET /api/clinic/medicines
-router.get('/medicines', async (req, res, next) => {
+router.get('/medicines', protect, async (req, res, next) => {
   try {
     const filter = { isActive: true };
     if (req.query.category) {
@@ -584,21 +589,21 @@ router.post(
 
       const normalizedPrescriptions = Array.isArray(prescriptions)
         ? prescriptions
-            .filter((item) => item && String(item.medicineName || '').trim())
-            .map((item) => ({
-              medicineId: item.medicineId || undefined,
-              medicineName: String(item.medicineName).trim(),
-              dosage: String(item.dosage || 'As directed').trim(),
-              frequency: String(item.frequency || '').trim(),
-              route: item.route || 'Oral',
-              timing: item.timing || 'After Food',
-              duration: String(item.duration || '5 days').trim(),
-              quantity:
-                item.quantity !== undefined && Number(item.quantity) >= 1
-                  ? Math.trunc(Number(item.quantity))
-                  : 1,
-              instructions: String(item.instructions || '').trim(),
-            }))
+          .filter((item) => item && String(item.medicineName || '').trim())
+          .map((item) => ({
+            medicineId: item.medicineId || undefined,
+            medicineName: String(item.medicineName).trim(),
+            dosage: String(item.dosage || 'As directed').trim(),
+            frequency: String(item.frequency || '').trim(),
+            route: item.route || 'Oral',
+            timing: item.timing || 'After Food',
+            duration: String(item.duration || '5 days').trim(),
+            quantity:
+              item.quantity !== undefined && Number(item.quantity) >= 1
+                ? Math.trunc(Number(item.quantity))
+                : 1,
+            instructions: String(item.instructions || '').trim(),
+          }))
         : undefined;
 
       if (isNew) {
