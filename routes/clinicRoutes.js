@@ -48,7 +48,7 @@ router.get('/doctors', async (req, res, next) => {
     if (req.query.availableToday === 'true') {
       filter.isAvailableToday = true;
     }
-    const doctors = await Doctor.find(filter).sort({ name: 1 });
+    const doctors = await Doctor.find(filter).sort({ name: 1 }).lean();
     res.json({ doctors });
   } catch (err) {
     next(err);
@@ -81,7 +81,7 @@ router.get('/patients', protect, async (req, res, next) => {
     );
 
     const [patients, total] = await Promise.all([
-      Patient.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit),
+      Patient.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       Patient.countDocuments(filter),
     ]);
 
@@ -111,12 +111,16 @@ router.get(
       const mode = String(req.query.filter || 'all').toLowerCase();
       const partialOnly = req.query.partialOnly === 'true';
 
-      const [patients, bills] = await Promise.all([
-        Patient.find(patientFilter).sort({ createdAt: -1 }).lean(),
-        Bill.find({})
-          .select('patientId grandTotal amountPaid dueAmount paymentStatus')
-          .lean(),
-      ]);
+      const patients = await Patient.find(patientFilter)
+        .sort({ createdAt: -1 })
+        .lean();
+      const patientIds = patients.map((p) => p._id);
+      const bills =
+        patientIds.length > 0
+          ? await Bill.find({ patientId: { $in: patientIds } })
+              .select('patientId grandTotal amountPaid dueAmount paymentStatus')
+              .lean()
+          : [];
 
       const billingMap = new Map();
       for (const bill of bills) {
@@ -300,17 +304,18 @@ router.get('/appointments', protect, async (req, res, next) => {
       const rawSearch = String(req.query.search).trim();
       const safePattern = escapeRegex(rawSearch);
       if (safePattern) {
-        const matchingPatients = await Patient.find({
-          $or: buildPatientSearchOr(rawSearch),
-        })
-          .select('_id')
-          .lean();
-
-        const matchingDoctors = await Doctor.find({
-          name: { $regex: safePattern, $options: 'i' },
-        })
-          .select('_id')
-          .lean();
+        const [matchingPatients, matchingDoctors] = await Promise.all([
+          Patient.find({
+            $or: buildPatientSearchOr(rawSearch),
+          })
+            .select('_id')
+            .lean(),
+          Doctor.find({
+            name: { $regex: safePattern, $options: 'i' },
+          })
+            .select('_id')
+            .lean(),
+        ]);
 
         const orConditions = [
           { bookedByPhone: { $regex: safePattern, $options: 'i' } },
@@ -346,7 +351,8 @@ router.get('/appointments', protect, async (req, res, next) => {
         .populate('doctorId', DOCTOR_SELECT)
         .sort({ appointmentDate: -1, tokenNumber: 1 })
         .skip(skip)
-        .limit(limit),
+        .limit(limit)
+        .lean(),
       Appointment.countDocuments(filter),
     ]);
 
@@ -544,7 +550,8 @@ router.get('/visits/:appointmentId', protect, async (req, res, next) => {
     const visit = await VisitRecord.findOne({ appointmentId: req.params.appointmentId })
       .populate('patientId', VISIT_PATIENT_SELECT)
       .populate('doctorId', DOCTOR_SELECT)
-      .populate('prescriptions.medicineId', PRESCRIPTION_MEDICINE_SELECT);
+      .populate('prescriptions.medicineId', PRESCRIPTION_MEDICINE_SELECT)
+      .lean();
     res.json({ visit });
   } catch (err) {
     next(err);
@@ -685,7 +692,8 @@ router.get('/bills', protect, async (req, res, next) => {
       .populate('patientId', BILL_PATIENT_SELECT)
       .populate('appointmentId', BILL_APPOINTMENT_SELECT)
       .sort({ createdAt: -1 })
-      .limit(DEFAULT_QUERY_LIMIT);
+      .limit(DEFAULT_QUERY_LIMIT)
+      .lean();
 
     res.json({ bills });
   } catch (err) {

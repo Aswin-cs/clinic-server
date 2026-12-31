@@ -87,7 +87,10 @@ router.get('/staff', protect, async (req, res, next) => {
       filter.isActive = true;
     }
 
-    const staffList = await Staff.find(filter).select('-password').sort({ name: 1 });
+    const staffList = await Staff.find(filter)
+      .select('-password')
+      .sort({ name: 1 })
+      .lean();
     res.json({ staff: staffList });
   } catch (err) {
     next(err);
