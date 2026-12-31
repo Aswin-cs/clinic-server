@@ -16,6 +16,7 @@ import {
   rejectMongoOperators,
   securityHeaders,
 } from './middleware/securityMiddleware.js';
+import { requestLogger } from './middleware/requestLogger.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -48,6 +49,7 @@ app.use(
 );
 app.use(express.json({ limit: '256kb' }));
 app.use(cookieParser());
+app.use(requestLogger);
 app.use(rejectMongoOperators);
 
 // Health check
