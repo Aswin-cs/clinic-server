@@ -1,5 +1,4 @@
 import express from 'express';
-import ExcelJS from 'exceljs';
 import Doctor from '../models/Doctor.js';
 import Patient from '../models/Patient.js';
 import Appointment from '../models/Appointment.js';
@@ -9,7 +8,11 @@ import Medicine from '../models/Medicine.js';
 import OtpSession from '../models/OtpSession.js';
 import { protect, authorize } from '../middleware/authMiddleware.js';
 import { exportLimiter } from '../middleware/rateLimitMiddleware.js';
-import { sanitizeSpreadsheetCell } from '../middleware/securityMiddleware.js';
+import {
+  buildExportFilename,
+  buildPatientExportRows,
+  buildPatientsWorkbook,
+} from '../utils/patientExport.js';
 import {
   ISO_DATE_REGEX,
   buildPaginationMeta,
@@ -17,7 +20,6 @@ import {
   escapeRegex,
   formatIsoDate,
   generateDatedCode,
-  getBillAmounts,
   parseIndianPhone,
   parsePagination,
   pickDefinedFields,
@@ -122,145 +124,12 @@ router.get(
               .lean()
           : [];
 
-      const billingMap = new Map();
-      for (const bill of bills) {
-        const pid = String(bill.patientId || '');
-        if (!pid) continue;
-        const { grandTotal, paidAmt, dueAmt } = getBillAmounts(bill);
-        const isPartial =
-          bill.paymentStatus === 'Partially Paid' ||
-          (paidAmt > 0 && dueAmt > 0);
-
-        const curr = billingMap.get(pid) || {
-          totalBilled: 0,
-          totalPaid: 0,
-          totalDue: 0,
-          hasPartial: false,
-          billCount: 0,
-        };
-        curr.billCount += 1;
-        curr.totalBilled += grandTotal;
-        curr.totalPaid += paidAmt;
-        if (bill.paymentStatus !== 'Refunded') {
-          curr.totalDue += dueAmt;
-        }
-        if (isPartial) curr.hasPartial = true;
-        billingMap.set(pid, curr);
-      }
-
-      let rows = patients.map((p) => {
-        const stats = billingMap.get(String(p._id)) || {
-          totalBilled: 0,
-          totalPaid: 0,
-          totalDue: 0,
-          hasPartial: false,
-          billCount: 0,
-        };
-        const status =
-          stats.billCount === 0
-            ? 'No Bills'
-            : stats.hasPartial
-              ? 'Partial Payment'
-              : stats.totalDue > 0
-                ? 'Due Pending'
-                : 'Cleared';
-        return { patient: p, stats, status };
+      const rows = buildPatientExportRows(patients, bills, {
+        mode,
+        partialOnly,
       });
-
-      if (mode === 'dues') {
-        rows = rows.filter((r) => r.stats.totalDue > 0);
-        if (partialOnly) {
-          rows = rows.filter((r) => r.stats.hasPartial);
-        }
-      } else if (mode === 'family') {
-        rows.sort((a, b) =>
-          String(a.patient.phone || '').localeCompare(
-            String(b.patient.phone || '')
-          )
-        );
-      }
-
-      const workbook = new ExcelJS.Workbook();
-      workbook.creator = 'CarePlus Clinic Desk';
-      workbook.created = new Date();
-
-      const sheet = workbook.addWorksheet('Patients', {
-        views: [{ state: 'frozen', ySplit: 1 }],
-      });
-
-      sheet.columns = [
-        { header: 'UHID', key: 'uhid', width: 20 },
-        { header: 'Full Name', key: 'fullName', width: 24 },
-        { header: 'Relation', key: 'relation', width: 12 },
-        { header: 'Age', key: 'age', width: 8 },
-        { header: 'Gender', key: 'gender', width: 10 },
-        { header: 'Phone', key: 'phone', width: 16 },
-        { header: 'Blood Group', key: 'bloodGroup', width: 12 },
-        { header: 'Allergies', key: 'allergies', width: 24 },
-        { header: 'Chronic Conditions', key: 'chronicConditions', width: 24 },
-        { header: 'Total Billed (INR)', key: 'totalBilled', width: 18 },
-        { header: 'Amount Paid (INR)', key: 'totalPaid', width: 18 },
-        { header: 'Due Amount (INR)', key: 'totalDue', width: 18 },
-        { header: 'Billing Status', key: 'billingStatus', width: 18 },
-        { header: 'Registered Date', key: 'createdAt', width: 16 },
-      ];
-
-      const headerRow = sheet.getRow(1);
-      headerRow.height = 26;
-      headerRow.eachCell((cell) => {
-        cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
-        cell.fill = {
-          type: 'pattern',
-          pattern: 'solid',
-          fgColor: { argb: 'FF006A6A' },
-        };
-        cell.alignment = { vertical: 'middle', horizontal: 'left' };
-      });
-
-      for (const { patient: p, stats, status } of rows) {
-        const added = sheet.addRow({
-          uhid: sanitizeSpreadsheetCell(p.uhid),
-          fullName: sanitizeSpreadsheetCell(p.fullName),
-          relation: sanitizeSpreadsheetCell(p.relation),
-          age: p.age ?? '',
-          gender: sanitizeSpreadsheetCell(p.gender),
-          phone: p.phone ? sanitizeSpreadsheetCell(`+91 ${p.phone}`) : '',
-          bloodGroup: sanitizeSpreadsheetCell(p.bloodGroup),
-          allergies: sanitizeSpreadsheetCell(
-            Array.isArray(p.allergies) ? p.allergies.join(', ') : ''
-          ),
-          chronicConditions: sanitizeSpreadsheetCell(
-            Array.isArray(p.chronicConditions)
-              ? p.chronicConditions.join(', ')
-              : ''
-          ),
-          totalBilled: stats.totalBilled,
-          totalPaid: stats.totalPaid,
-          totalDue: stats.totalDue,
-          billingStatus: sanitizeSpreadsheetCell(status),
-          createdAt: formatIsoDate(p.createdAt),
-        });
-
-        ['totalBilled', 'totalPaid', 'totalDue'].forEach((colKey) => {
-          added.getCell(colKey).numFmt = '#,##0.00';
-        });
-      }
-
-      sheet.autoFilter = {
-        from: 'A1',
-        to: `N${Math.max(1, rows.length + 1)}`,
-      };
-
-      const today = formatIsoDate(new Date());
-      const suffix =
-        mode === 'dues'
-          ? partialOnly
-            ? 'dues-partial'
-            : 'dues'
-          : mode === 'family'
-            ? 'families'
-            : 'all';
-      const filename = `patients-${suffix}-${today}.xlsx`;
+      const workbook = buildPatientsWorkbook(rows);
+      const filename = buildExportFilename({ mode, partialOnly });
 
       res.setHeader(
         'Content-Type',
